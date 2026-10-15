@@ -15,6 +15,7 @@ if (!globalThis.crypto) {
 }
 
 const { registerChatGPTHandlers } = require('./chatgpt-client');
+const { pickAttachment } = require('./attachments');
 
 // Development mode check using app.isPackaged
 const isDev = !app.isPackaged;
@@ -168,6 +169,14 @@ function initializeIpcHandlers() {
   ipcMain.handle('add-message', (event, message) => storage.addMessage(message));
   ipcMain.handle('update-message', (event, message) => storage.updateMessage(message));
   ipcMain.handle('delete-message', (event, messageId) => storage.deleteMessage(messageId));
+  ipcMain.handle('get-all-folders', () => storage.getAllFolders());
+  ipcMain.handle('create-folder', (event, folder) => storage.createFolder(folder));
+  ipcMain.handle('update-folder', (event, folder) => storage.updateFolder(folder));
+  ipcMain.handle('delete-folder', (event, folderId) => storage.deleteFolder(folderId));
+
+  // File/folder attachment — the renderer never touches `fs` directly, it just
+  // gets back already-read text content (or an error) from a native dialog.
+  ipcMain.handle('pick-attachment', (event) => pickAttachment(mainWindow));
 
   // System monitoring handlers
   ipcMain.handle('get-system-info', async () => {
