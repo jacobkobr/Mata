@@ -4,8 +4,10 @@ mod checks;
 mod db;
 mod desktop;
 mod engine;
+mod gguf;
 mod git;
 mod import;
+mod library;
 mod project;
 mod provider;
 fn main() {
@@ -39,3 +41,4 @@ fn main() {
 mod replace;
 mod review;
 mod source;
+mod terminal;

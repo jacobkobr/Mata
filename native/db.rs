@@ -82,6 +82,9 @@ impl Db {
         if v[0][0] != "5" {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
         }
+        db.sql("CREATE TABLE IF NOT EXISTS library(id INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT NOT NULL)")?;
+        db.sql("CREATE TABLE IF NOT EXISTS preferences(mode INTEGER PRIMARY KEY, options TEXT NOT NULL);CREATE TABLE IF NOT EXISTS provenance(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE, details TEXT NOT NULL)")?;
+        db.sql("CREATE TABLE IF NOT EXISTS comparisons(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE,port INTEGER NOT NULL,body TEXT NOT NULL,variants TEXT NOT NULL,choice INTEGER NOT NULL DEFAULT -1)")?;
         db.sql("CREATE TABLE IF NOT EXISTS tasks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE, record TEXT NOT NULL)")?;
         db.sql(
             "PRAGMA foreign_keys=ON; UPDATE turns SET state='Interrupted' WHERE state='Running'",

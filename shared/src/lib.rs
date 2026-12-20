@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 pub struct Thread(pub i64);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
+    pub details: String,
+    pub candidates: Vec<Candidate>,
+    pub choice: i32,
     pub id: String,
     pub prompt: String,
     pub answer: String,
@@ -13,6 +16,12 @@ pub struct Message {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
+    Save(Thread, String, String, String),
+    Terminal(TermInput),
+    Library(LibraryAction),
+    Generation(Thread, Generation),
+    Compare(Thread, String, Vec<String>, String, bool),
+    Candidate(Thread, i64, usize, Selection),
     Git(Thread, GitAction),
     Find(String),
     Jump(String, usize),
@@ -44,6 +53,13 @@ pub enum Command {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct View {
+    pub epoch: u32,
+    pub saved: Option<String>,
+    pub terminal: Option<u32>,
+    pub bytes: Vec<u8>,
+    pub exit: Option<String>,
+    pub library: Library,
+    pub generation: Generation,
     pub git_result: Option<String>,
     pub repo: Option<Repository>,
     pub matches: Vec<Hit>,
@@ -161,4 +177,87 @@ impl Model {
     pub fn quant(&self) -> &str {
         self.id.rsplit_once(':').map_or("", |(_, suffix)| suffix)
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Candidate {
+    pub model: String,
+    pub answer: String,
+    pub status: String,
+    pub elapsed: u64,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+pub enum Selection {
+    Stop,
+    Retry,
+    Choose,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+pub struct Generation {
+    pub system: String,
+    pub max_tokens: Option<u32>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub seed: Option<u32>,
+    pub repeat_penalty: Option<f64>,
+    pub history: Option<usize>,
+}
+impl Generation {
+    pub fn valid(&self) -> bool {
+        self.system.len() <= 8192
+            && !self.system.contains('\0')
+            && self.max_tokens.is_none_or(|x| (1..=131072).contains(&x))
+            && self.temperature.is_none_or(|v| (0.0..=2.0).contains(&v))
+            && self.top_p.is_none_or(|v| v > 0.0 && v <= 1.0)
+            && self.top_k.is_none_or(|v| v <= 10000)
+            && self.repeat_penalty.is_none_or(|v| (0.1..=3.0).contains(&v))
+            && self.history.is_none_or(|v| v <= 1000)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum LibraryAction {
+    Browse,
+    Scan,
+    Cache,
+    Register(usize),
+    Forget(i64),
+    Load(i64, u32, u32),
+    Unload,
+    External,
+    Use,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub architecture: String,
+    pub context: u64,
+    pub problem: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Library {
+    pub entries: Vec<Entry>,
+    pub found: Vec<String>,
+    pub running: Option<i64>,
+    pub ready: bool,
+    pub port: u16,
+    pub external: String,
+    pub server: String,
+    pub status: String,
+    pub logs: String,
+    pub context: u32,
+    pub layers: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum TermInput {
+    Start(Thread),
+    Text(u32, String),
+    Resize(u32, u16, u16),
+    Close(u32),
 }

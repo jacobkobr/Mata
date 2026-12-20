@@ -15,6 +15,7 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
       - run: cargo install trunk --locked --version 0.22.2
       - run: cargo install wasm-bindgen-cli --locked --version 0.2.130
+      - run: npm ci --prefix automation --ignore-scripts
       - run: trunk build --release --locked
         working-directory: web
       - run: cargo clippy -p mata-ui --locked --target wasm32-unknown-unknown -- -D warnings

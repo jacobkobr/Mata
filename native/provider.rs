@@ -10,7 +10,7 @@ use std::{
 };
 pub enum Event {
     Text(String),
-    Done,
+    Done(String),
     Models(Vec<mata_shared::Model>),
     Failed(String),
 }
@@ -76,8 +76,8 @@ impl Request {
                     serde_json::to_writer(&mut input, &body).map_err(|_| "Request disconnected")?;
                     input.flush().map_err(|_| "Connection lost")?;
                     drop(input);
-                    decode(BufReader::new(output), |s| tx.send(Event::Text(s)).is_ok())?;
-                    Ok(Event::Done)
+                    decode(BufReader::new(output), |s| tx.send(Event::Text(s)).is_ok())
+                        .map(Event::Done)
                 } else {
                     drop(input);
                     let v: Value = serde_json::from_reader(output.take(1024 * 1024)).map_err(
@@ -95,7 +95,12 @@ impl Request {
         Ok(req)
     }
 }
-fn decode(mut reader: impl BufRead, mut emit: impl FnMut(String) -> bool) -> Result<()> {
+fn decode(mut reader: impl BufRead, mut emit: impl FnMut(String) -> bool) -> Result<String> {
+    let start = std::time::Instant::now();
+    let mut first = None;
+    let mut prompt = None;
+    let mut generated = None;
+    let mut rate = None;
     let mut line = String::new();
     let mut total = 0;
     loop {
@@ -116,9 +121,28 @@ fn decode(mut reader: impl BufRead, mut emit: impl FnMut(String) -> bool) -> Res
             continue;
         };
         if data.trim() == "[DONE]" {
-            return Ok(());
+            let mut info = format!("Elapsed {:.2} s", start.elapsed().as_secs_f64());
+            if let Some(ms) = first {
+                info.push_str(&format!(" · first text {ms} ms"))
+            }
+            if let (Some(p), Some(g)) = (prompt, generated) {
+                info.push_str(&format!("\n{p} input · {g} output tokens"))
+            }
+            if let Some(r) = rate {
+                info.push_str(&format!(" · {r:.1} tokens/s"))
+            }
+            return Ok(info);
         }
         let obj: Value = serde_json::from_str(data).map_err(|_| "Malformed response")?;
+        if let Some(n) = obj["usage"]["prompt_tokens"].as_u64() {
+            prompt = Some(n)
+        }
+        if let Some(n) = obj["usage"]["completion_tokens"].as_u64() {
+            generated = Some(n)
+        }
+        if let Some(n) = obj["timings"]["predicted_per_second"].as_f64() {
+            rate = Some(n)
+        }
         if obj["choices"][0]["finish_reason"] == "length" {
             return Err("Response truncated. Reduce context or split this task.".into());
         }
@@ -127,9 +151,11 @@ fn decode(mut reader: impl BufRead, mut emit: impl FnMut(String) -> bool) -> Res
         }
         if let Some(text) = obj["choices"][0]["delta"]["content"].as_str()
             && !text.is_empty()
-            && (text.contains('\0') || !emit(text.to_owned()))
         {
-            return Err("Invalid text or stopped".into());
+            first.get_or_insert(start.elapsed().as_millis());
+            if text.contains('\0') || !emit(text.to_owned()) {
+                return Err("Invalid text or stopped".into());
+            }
         }
     }
 }

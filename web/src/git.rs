@@ -18,6 +18,17 @@ pub(super) fn open(u: Ui) {
     }
 }
 fn run(u: Ui, action: Git) {
+    if matches!(
+        action,
+        Git::Worktree(_) | Git::Switch(_) | Git::Pull | Git::Branch(_)
+    ) && !u.space.dirty.with_untracked(|p| p.is_empty())
+    {
+        u.git_status
+            .set("Save or discard edits before switching.".into());
+        u.git_decision.set(None);
+        return;
+    }
+
     if u.git_busy.get_untracked() {
         return;
     }

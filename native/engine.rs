@@ -8,14 +8,23 @@ use mata_shared::{Message, Thread, View};
 use serde_json::json;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
+#[path = "compare.rs"]
+mod compare;
 struct Turn(i64);
 enum Intent {
+    Compare(Vec<String>, bool),
     Continue,
     Retry,
     Edit,
     Fresh,
 }
 pub enum Action {
+    Save(Thread, String, String, String),
+    Terminal(mata_shared::TermInput),
+    Library(mata_shared::LibraryAction),
+    Generation(Thread, mata_shared::Generation),
+    Compare(Thread, String, Vec<String>, String, bool),
+    Candidate(Thread, i64, usize, mata_shared::Selection),
     Git(Thread, mata_shared::GitAction),
     Find(String),
     Jump(String, usize),
@@ -62,6 +71,10 @@ struct Checks {
     run: Option<crate::checks::Run>,
 }
 struct Engine {
+    console: Option<crate::terminal::Console>,
+    sequence: u32,
+    runtime: Option<crate::library::Runtime>,
+    comparison: Option<compare::Batch>,
     checks: Checks,
     project: Option<crate::project::Project>,
     archive: Option<crate::import::Archive>,
@@ -93,7 +106,12 @@ impl Engine {
         view.port = settings[0][0].clone();
         view.models.push(settings[0][1].clone());
         view.status = "Local only".into();
+        view.library = crate::library::open(&db, &view.port)?;
         let mut e = Self {
+            console: None,
+            sequence: 0,
+            runtime: None,
+            comparison: None,
             checks: Checks::default(),
             project: None,
             archive: None,
@@ -118,7 +136,12 @@ impl Engine {
         if self.checks.run.is_some() || self.active.is_some() {
             return Err("Finish the running work or pending review first.".into());
         }
+        if self.console.is_some() {
+            return Err("Close your terminal before switching projects.".into());
+        }
         let project = crate::project::Project::open(dir)?;
+        self.view.epoch += 1;
+        self.view.exit = None;
         self.view.repo = None;
         self.view.project = Some(project.name.clone());
         self.view.files = project.paths.clone();
@@ -158,6 +181,9 @@ impl Engine {
                 log.clone_from(&output);
             }
             task.log.push(status.clone());
+            if owner == self.view.thread {
+                self.view.status = status.clone()
+            }
             save_task(&self.db, owner, &task)?;
             if status.starts_with("Failed")
                 && owner == self.view.thread
@@ -231,7 +257,7 @@ impl Engine {
             .map(|r| Ok((Thread(id(&r[0])?), r[1].clone())))
             .collect::<Result<_>>()?;
         let rows = self.db.sql(&format!(
-            "SELECT prompt,answer,model,state,id,clean FROM turns WHERE thread={} ORDER BY id",
+            "SELECT prompt,answer,model,state,id,clean,coalesce(variants,''),coalesce(choice,-1),coalesce(details,'') FROM turns LEFT JOIN provenance ON provenance.turn=turns.id LEFT JOIN comparisons ON comparisons.turn=turns.id WHERE thread={} ORDER BY id",
             v.thread.0
         ))?;
         v.title = self
@@ -245,8 +271,17 @@ impl Engine {
             .clone();
         v.messages.clear();
         for row in rows {
-            let [prompt, mut answer, model, state, id, clean]: [String; 6] =
-                row.try_into().map_err(|_| "Unexpected turn record")?;
+            let [
+                prompt,
+                mut answer,
+                model,
+                state,
+                id,
+                clean,
+                variants,
+                choice,
+                details,
+            ]: [String; 9] = row.try_into().map_err(|_| "Unexpected turn record")?;
             if let Some(a) = &self.active
                 && a.turn.as_ref().is_some_and(|t| t.0.to_string() == id)
             {
@@ -256,7 +291,23 @@ impl Engine {
                     answer.clone_from(&a.answer)
                 }
             }
+            let mut candidates: Vec<mata_shared::Candidate> =
+                serde_json::from_str(&variants).unwrap_or_default();
+            if let Some(group) = &self.comparison
+                && group.turn.to_string() == id
+            {
+                candidates = group.items.clone();
+            } else {
+                for item in &mut candidates {
+                    if matches!(item.status.as_str(), "Running" | "Queued") {
+                        item.status = "Interrupted".into()
+                    }
+                }
+            }
             v.messages.push(Message {
+                details,
+                candidates,
+                choice: choice.parse().unwrap_or(-1),
                 id,
                 prompt,
                 answer,
@@ -280,6 +331,14 @@ impl Engine {
         let row = rows.remove(0);
         self.view.thread = Thread(id(&row[0])?);
         self.view.mode = mode;
+        self.view.generation = self
+            .db
+            .sql(&format!(
+                "SELECT options FROM preferences WHERE mode={mode}"
+            ))?
+            .first()
+            .and_then(|r| serde_json::from_str(&r[0]).ok())
+            .unwrap_or_default();
         self.view.draft = row[1].clone();
         self.view.origin = if row[2].is_empty() {
             None
@@ -297,6 +356,9 @@ impl Engine {
         self.open(mode, Thread(id(&rows[0][0])?))
     }
     fn finish(&mut self, state: &str) -> Result<()> {
+        if self.comparison.is_some() {
+            return self.finish_candidate(state);
+        }
         let mut notice = state.to_string();
         if let Some(mut a) = self.active.take()
             && let Some(t) = a.turn.take()
@@ -365,7 +427,101 @@ impl Engine {
         self.view.status = notice;
         self.refresh()
     }
+    fn unload(&mut self, reason: String) -> Result<()> {
+        self.runtime.take();
+        let was_active = self.view.port == self.view.library.port.to_string();
+        self.view.library.ready = false;
+        self.view.library.running = None;
+        self.view.library.status = reason;
+        self.view.library.port = 0;
+        if was_active {
+            if self.active.is_some() {
+                self.finish("Managed service unavailable")?
+            }
+            self.act(Action::Test(self.view.library.external.clone()))?;
+        }
+        Ok(())
+    }
+    fn library(&mut self, op: mata_shared::LibraryAction) -> Result<()> {
+        use crate::library;
+        use mata_shared::LibraryAction::*;
+        let data = &mut self.view.library;
+        match op {
+            Browse => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Register GGUF in place")
+                    .add_filter("GGUF", &["gguf"])
+                    .pick_file()
+                {
+                    library::register(&self.db, data, &path)?;
+                }
+            }
+            Scan => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Scan for GGUF models")
+                    .pick_folder()
+                {
+                    library::scan(data, Some(dir))?;
+                }
+            }
+            Cache => library::scan(data, None)?,
+            Register(index) => {
+                let path = data.found.get(index).ok_or("Refresh the scan")?.clone();
+                library::register(&self.db, data, std::path::Path::new(&path))?;
+            }
+            Forget(id) => library::forget(&self.db, data, id)?,
+            Load(id, n, layers) => {
+                if self.runtime.is_some() {
+                    return Err("Unload the managed model first.".into());
+                }
+                data.external = self.view.port.clone();
+                self.runtime = Some(library::Runtime::launch(data, id, n, layers)?);
+            }
+            Unload => {
+                if self.runtime.is_some() {
+                    self.unload("Managed model unloaded".into())?
+                }
+            }
+            External => {
+                let p = data.external.clone();
+                self.act(Action::Test(p))?;
+            }
+            Use => {
+                if !data.ready {
+                    return Err("Wait for the model to load.".into());
+                }
+                let port = data.port.to_string();
+                self.act(Action::Test(port))?;
+            }
+        }
+        Ok(())
+    }
     fn poll(&mut self) -> Result<bool> {
+        let mut terminal_changed = false;
+        if let Some(console) = &mut self.console {
+            let (bytes, exit) = console.poll();
+            terminal_changed = !bytes.is_empty() || exit.is_some();
+            self.view.bytes = bytes;
+            if let Some(reason) = exit {
+                self.view.exit = Some(reason);
+                self.console = None;
+                self.view.terminal = None;
+            }
+        }
+
+        if let Some(runtime) = &mut self.runtime {
+            let used =
+                self.view.port == self.view.library.port.to_string() && self.active.is_some();
+            match runtime.poll(&mut self.view.library, used) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(reason) => {
+                    self.unload(reason)?;
+                    return Ok(true);
+                }
+            }
+        }
+
         if let Some(run) = &mut self.checks.run
             && let Some(status) = run.poll()
         {
@@ -374,7 +530,7 @@ impl Engine {
         }
 
         let Some(a) = self.active.as_mut() else {
-            return Ok(false);
+            return Ok(terminal_changed);
         };
         let mut dirty = false;
         for _ in 0..64 {
@@ -392,7 +548,17 @@ impl Engine {
                     self.view.available = names;
                     return self.finish("Connected to local server").map(|_| true);
                 }
-                Ok(Event::Done) => {
+                Ok(Event::Done(info)) => {
+                    if self.comparison.is_none()
+                        && self.agent.is_none()
+                        && let Some(turn) = &a.turn
+                    {
+                        self.db.sql(&format!(
+                            "UPDATE provenance SET details={}||char(10)||details WHERE turn={}",
+                            q(&info),
+                            turn.0
+                        ))?;
+                    }
                     let state = if a.answer.is_empty() {
                         "No text received"
                     } else {
@@ -411,7 +577,13 @@ impl Engine {
             && self.agent.is_none()
             && let Some(t) = &a.turn
         {
-            if a.last.elapsed() >= Duration::from_millis(150) {
+            if let Some(group) = &mut self.comparison {
+                group.update(&a.answer);
+                if a.last.elapsed() >= Duration::from_millis(180) {
+                    group.persist(&self.db)?;
+                    a.last = Instant::now();
+                }
+            } else if a.last.elapsed() >= Duration::from_millis(150) {
                 self.db.sql(&format!(
                     "UPDATE turns SET answer={} WHERE id={}",
                     q(&a.answer),
@@ -421,7 +593,7 @@ impl Engine {
             }
             self.refresh()?;
         }
-        Ok(dirty)
+        Ok(dirty || terminal_changed)
     }
     fn owner(&self) -> Result<Thread> {
         let Some(t) = self.active.as_ref().and_then(|a| a.turn.as_ref()) else {
@@ -452,6 +624,40 @@ impl Engine {
                 }
             }
 
+            Action::Terminal(op) => {
+                use mata_shared::TermInput::*;
+                match op {
+                    Start(owner)
+                        if current == owner && self.view.mode == 1 && self.console.is_none() =>
+                    {
+                        let p = self.project.as_ref().ok_or("Open a project first")?;
+                        self.console = Some(crate::terminal::Console::start(&p.root)?);
+                        self.sequence += 1;
+                        self.view.terminal = Some(self.sequence);
+                        self.view.exit = None;
+                    }
+                    Text(id, text) if self.view.mode == 1 && self.view.terminal == Some(id) => {
+                        self.console
+                            .as_ref()
+                            .ok_or("Terminal closed")?
+                            .write(text)?;
+                        return Ok(false);
+                    }
+                    Resize(id, rows, cols) if self.view.terminal == Some(id) => {
+                        self.console
+                            .as_ref()
+                            .ok_or("Terminal closed")?
+                            .resize(rows, cols)?;
+                        return Ok(false);
+                    }
+                    Close(id) if self.view.terminal == Some(id) => {
+                        self.console = None;
+                        self.view.terminal = None;
+                        self.view.exit = Some("Closed".into());
+                    }
+                    _ => return Err("Terminal session changed".into()),
+                }
+            }
             Action::CloseFile => self.view.file = None,
             Action::RequestCheck(filter)
                 if self.view.mode == 1 && self.checks.run.is_none() && self.active.is_none() =>
@@ -584,7 +790,13 @@ impl Engine {
                     .sql(&format!("DELETE FROM threads WHERE id={}", t.0))?;
                 self.open(self.view.mode, Thread(0))?
             }
+            Action::Candidate(t, id, i, op) if t == current && self.view.mode == 0 => {
+                self.candidate(id, i, op)?
+            }
             Action::Stop | Action::Quit => {
+                if let Some(group) = &mut self.comparison {
+                    group.stop_queue()
+                }
                 if self.checks.run.is_some() {
                     self.finish_check("Cancelled".into())?;
                 }
@@ -594,6 +806,19 @@ impl Engine {
             }
             _ if self.active.is_some() || self.checks.run.is_some() => {
                 return Err("Another request is running".into());
+            }
+            Action::Save(t, path, base, draft) if t == current && self.view.mode == 1 => {
+                let p = self.project.as_ref().ok_or("Open a project first")?;
+                if !self.view.file.as_ref().is_some_and(|f| f.0 == path) {
+                    return Err("Select the file again.".into());
+                }
+                crate::review::save(p, &path, &base, &draft)?;
+                self.view.repo = None;
+                self.checks.pending = None;
+                self.view.saved = Some(path.clone());
+                self.view.status = format!("Saved {path}");
+                self.refresh_file();
+                self.refresh()?;
             }
             Action::Git(t, op) if self.view.mode == 1 && current == t => {
                 use mata_shared::GitAction::*;
@@ -639,8 +864,14 @@ impl Engine {
                     if undo.files.is_empty() {
                         return Err("Select changes to apply".into());
                     }
-                    self.view.status =
-                        format!("Applied {} files. Rerun tests on disk.", undo.files.len());
+                    self.view.status = format!(
+                        "Applied {}. Rerun tests on disk.",
+                        if undo.files.len() == 1 {
+                            "1 file".into()
+                        } else {
+                            format!("{} files", undo.files.len())
+                        }
+                    );
                     task.undo = Some(undo);
                     self.view.repo = None;
                 } else {
@@ -679,8 +910,16 @@ impl Engine {
                     self.open(0, Thread(0))?;
                 }
             }
+            Action::Library(op) => {
+                if let Err(error) = self.library(op) {
+                    self.view.library.status = error;
+                }
+            }
             Action::Test(p) => {
                 let port = port(&p)?;
+                if self.view.library.port != port {
+                    self.view.library.external = p.clone()
+                }
                 self.view.connected = false;
                 self.view.available.clear();
                 self.view.port = p;
@@ -692,6 +931,24 @@ impl Engine {
                 });
                 self.view.status = "Checking local server…".into();
                 self.refresh()?
+            }
+            Action::Generation(t, g) if t == current => {
+                if !g.valid() {
+                    return Err("Generation settings out of range".into());
+                }
+                let data =
+                    serde_json::to_string(&g).map_err(|_| "Cannot save generation settings")?;
+                self.db.sql(&format!(
+                    "INSERT OR REPLACE INTO preferences VALUES({},{})",
+                    self.view.mode,
+                    q(&data)
+                ))?;
+                self.view.generation = g;
+                self.view.status = "Settings saved".into();
+            }
+            Action::Compare(t, p, models, text, fresh) if t == current && self.view.mode == 0 => {
+                self.validate_models(&p, &models)?;
+                self.send(p, models[0].clone(), text, Intent::Compare(models, fresh))?
             }
             Action::Retry(t, p, m) if t == current => {
                 let rows = self.db.sql(&format!(
@@ -727,8 +984,8 @@ impl Engine {
         let rows = self.db.sql(&format!(
             "SELECT prompt,answer,state,clean FROM turns WHERE thread={t} AND id>=coalesce((SELECT max(id) FROM turns WHERE thread={t} AND clean=1),0) ORDER BY id"
         ))?;
-        let clean =
-            matches!(intent, Intent::Fresh) || retry && rows.last().is_some_and(|r| r[3] == "1");
+        let clean = matches!(intent, Intent::Fresh | Intent::Compare(_, true))
+            || retry && rows.last().is_some_and(|r| r[3] == "1");
         for r in rows.iter().take(if clean {
             0
         } else {
@@ -739,9 +996,16 @@ impl Engine {
                 msgs.push(json!({"role":"assistant","content":r[1]}));
             }
         }
+        let gen_opts = &self.view.generation;
+        if let Some(n) = gen_opts.history {
+            msgs.drain(..msgs.len().saturating_sub(n * 2));
+        }
+        if !gen_opts.system.trim().is_empty() {
+            msgs.insert(0, json!({"role":"system","content":gen_opts.system}))
+        }
         msgs.push(json!({"role":"user","content":text}));
         let mut body = json!({"model":model,"messages":msgs,"stream":true});
-        if model == "mata-local" {
+        if model == "mata-local" || model.starts_with("mata-managed-") {
             body["chat_template_kwargs"] = json!({"enable_thinking":false});
         }
         if let Some(project) = &self.project
@@ -766,6 +1030,44 @@ impl Engine {
                 save_task(&self.db, self.view.thread, &prior)?;
             }
         }
+        if !matches!(intent, Intent::Edit) {
+            let mut opts =
+                serde_json::to_value(gen_opts).map_err(|_| "Invalid generation settings")?;
+            let mut ids = vec![model.clone()];
+            if let Intent::Compare(ref models, _) = intent {
+                ids.clone_from(models)
+            }
+            let llama = ids.iter().all(|id| {
+                self.view
+                    .available
+                    .iter()
+                    .any(|item| &item.request == id && item.provider == "llamacpp")
+            });
+            if llama {
+                body["stream_options"] = json!({"include_usage":true});
+            }
+            if let Some(max) = gen_opts.max_tokens
+                && self.view.available.iter().any(|m| {
+                    ids.contains(&m.request) && m.context.is_some_and(|n| u64::from(max) >= n)
+                })
+            {
+                return Err(
+                    "Output limit leaves no room for your prompt. Reduce maximum output.".into(),
+                );
+            }
+            for key in [
+                "max_tokens",
+                "temperature",
+                "top_p",
+                "top_k",
+                "seed",
+                "repeat_penalty",
+            ] {
+                if !opts[key].is_null() && (llama || !matches!(key, "top_k" | "repeat_penalty")) {
+                    body[key] = opts[key].take()
+                }
+            }
+        }
         self.view.port = p;
         if body.to_string().len() > 1024 * 1024 {
             return Err("Context exceeds 1 MiB. Start a new session.".into());
@@ -779,9 +1081,13 @@ impl Engine {
             .collect();
         let clean = i32::from(clean);
         let clear = if retry { "" } else { "draft=''," };
+        let set = if port == self.view.library.port {
+            String::new()
+        } else {
+            format!("UPDATE settings SET port={port},model={};", q(&model))
+        };
         let sql = format!(
-            "BEGIN;UPDATE settings SET port={port},model={};UPDATE threads SET {clear}title=CASE WHEN title='Untitled' THEN {} ELSE title END WHERE id={t};INSERT INTO turns(thread,prompt,model,state,clean) VALUES({t},{},{},'Running',{clean});SELECT last_insert_rowid();COMMIT",
-            q(&model),
+            "BEGIN;{set}UPDATE threads SET {clear}title=CASE WHEN title='Untitled' THEN {} ELSE title END WHERE id={t};INSERT INTO turns(thread,prompt,model,state,clean) VALUES({t},{},{},'Running',{clean});SELECT last_insert_rowid();COMMIT",
             q(&title),
             q(&text),
             q(&model)
@@ -790,6 +1096,25 @@ impl Engine {
             let _ = self.db.sql("ROLLBACK");
         })?;
         let turn = Turn(id(&rows[0][0])?);
+        let mut parameters = body.clone();
+        let count = parameters["messages"].as_array().map_or(0, Vec::len);
+        if let Some(values) = parameters.as_object_mut() {
+            values.remove("messages");
+            values.remove("response_format");
+            values.remove("stream");
+            values.remove("stream_options");
+        }
+        let details = format!("127.0.0.1:{port} · {count} messages\n{parameters}");
+        self.db.sql(&format!(
+            "INSERT INTO provenance VALUES({},{})",
+            turn.0,
+            q(&details)
+        ))?;
+        if let Intent::Compare(models, _) = intent {
+            self.view.accepted = Some(text);
+            let group = compare::Batch::new(&self.db, turn.0, port, body, models)?;
+            return self.start_candidate(group, 0);
+        }
         let request = Request::start(port, Some(body)).inspect_err(|_| {
             let _ = self.db.sql(&format!(
                 "UPDATE turns SET state='Failed to start' WHERE id={}",
@@ -859,17 +1184,23 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
                 break;
             }
             e.view.git_result = None;
+            e.view.saved = None;
+            e.view.bytes.clear();
             e.view.restore = false;
             e.view.line = None;
             e.view.import_notice = None;
             e.view.accepted = None;
             e.view.attachment = None;
         }
-        let result = match rx.recv_timeout(if e.active.is_some() || e.checks.run.is_some() {
-            Duration::from_millis(22)
-        } else {
-            Duration::from_secs(60)
-        }) {
+        let result = match rx.recv_timeout(
+            if e.active.is_some() || e.checks.run.is_some() || e.console.is_some() {
+                Duration::from_millis(22)
+            } else if e.runtime.is_some() {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_secs(60)
+            },
+        ) {
             Ok(Action::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = e.act(Action::Quit);
                 break;

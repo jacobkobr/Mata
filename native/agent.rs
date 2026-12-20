@@ -207,7 +207,7 @@ impl Agent {
     }
     fn guided(&self) -> bool {
         self.plan.is_some()
-            || self.task.model == "mata-local"
+            || (self.task.model == "mata-local" || self.task.model.starts_with("mata-managed-"))
                 && self.files.len() > 1
                 && self.files.values().all(|s| s.len() <= 4800)
                 && self.files.values().map(String::len).sum::<usize>() <= 12000
@@ -292,7 +292,7 @@ impl Agent {
             return self.guided_request(user);
         }
         let mut body = json!({"model":self.task.model,"stream":true,"temperature":0.1,"messages":[{"role":"system","content":system},{"role":"user","content":user}]});
-        if self.task.model == "mata-local" {
+        if self.task.model == "mata-local" || self.task.model.starts_with("mata-managed-") {
             body["chat_template_kwargs"] = json!({"enable_thinking":false});
             if self.files.values().all(|s| s.len() <= 4800)
                 && !["delete", "rename", "move"]
@@ -480,7 +480,8 @@ impl Agent {
         }
         self.task.log.push(format!("Validated {n} proposed files"));
         Ok(Some(format!(
-            "Proposed changes to {n} file(s). {}",
+            "Proposed changes to {n} {}. {}",
+            if n == 1 { "file" } else { "files" },
             truncate(&reply.summary, 500)
         )))
     }

@@ -559,3 +559,26 @@ fn parsing_is_local() {
         assert!(syntax(file, good).is_ok());
     }
 }
+
+pub fn save(p: &Project, name: &str, original: &str, draft: &str) -> Result<()> {
+    if draft.len() > 131072 || draft.contains('\0') {
+        return Err("Save requires UTF-8 text up to 128 KiB.".into());
+    }
+    let prior = p.read(name)?;
+    if prior != original {
+        return Err(format!(
+            "{name} changed outside this editor. Your buffer is intact. Compare with disk or discard it to reload."
+        ));
+    }
+    let mut next = draft.replace("\r\n", "\n");
+    if prior.contains("\r\n") {
+        next = next.replace('\n', "\r\n")
+    }
+    if prior.starts_with('\u{feff}') && !next.starts_with('\u{feff}') {
+        next.insert(0, '\u{feff}')
+    }
+    if next.len() > 131072 {
+        return Err("Saved text exceeds the 128 KiB preview limit.".into());
+    }
+    write_version(&p.root, name, &Some(prior), &Some(next))
+}
