@@ -1,0 +1,18 @@
+﻿BEGIN IMMEDIATE;
+CREATE TABLE threads(id INTEGER PRIMARY KEY AUTOINCREMENT,mode INTEGER NOT NULL,title TEXT NOT NULL,draft TEXT NOT NULL DEFAULT '');
+CREATE TABLE turns(id INTEGER PRIMARY KEY AUTOINCREMENT,thread INTEGER NOT NULL REFERENCES threads ON DELETE CASCADE,prompt TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',model TEXT NOT NULL,state TEXT NOT NULL);
+CREATE INDEX by_thread ON turns(thread,id);
+CREATE VIRTUAL TABLE words USING fts5(prompt,answer);
+CREATE TRIGGER added AFTER INSERT ON turns BEGIN
+ INSERT INTO words(rowid,prompt,answer) VALUES(new.id,new.prompt,new.answer);
+END;
+CREATE TRIGGER changed AFTER UPDATE OF answer ON turns BEGIN
+ UPDATE words SET answer=new.answer WHERE rowid=new.id;
+END;
+CREATE TRIGGER removed AFTER DELETE ON turns BEGIN
+ DELETE FROM words WHERE rowid=old.id;
+END;
+CREATE TABLE settings(port INTEGER,model TEXT);
+INSERT INTO settings VALUES(8080,'');
+PRAGMA user_version=1;
+COMMIT;
