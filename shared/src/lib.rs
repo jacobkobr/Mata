@@ -3,7 +3,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub struct Thread(pub i64);
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Session {
+    pub thread: Thread,
+    pub title: String,
+    pub pinned: bool,
+    pub state: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
+    pub checklist: String,
     pub details: String,
     pub candidates: Vec<Candidate>,
     pub choice: i32,
@@ -23,6 +31,12 @@ pub enum Command {
     Compare(Thread, String, Vec<String>, String, bool),
     Candidate(Thread, i64, usize, Selection),
     Git(Thread, GitAction),
+    Replace(Thread, String, String),
+    Checklist(Thread, i64, String),
+    Fork(Thread, i64),
+    Resume(Thread),
+    ArchiveView(bool),
+    Mark(Thread, bool, bool),
     Find(String),
     Jump(String, usize),
     Open(i32, Thread),
@@ -76,7 +90,11 @@ pub struct View {
     pub origin: Option<Thread>,
     pub mode: i32,
     pub thread: Thread,
-    pub list: Vec<(Thread, String)>,
+    pub list: Vec<Session>,
+    pub recent: Vec<(Thread, String, usize)>,
+    pub archived: bool,
+    pub pinned: bool,
+    pub archive_view: bool,
     pub draft: String,
     pub messages: Vec<Message>,
     pub title: String,

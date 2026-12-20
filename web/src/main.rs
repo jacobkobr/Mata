@@ -21,6 +21,7 @@ mod compare;
 mod generation;
 mod git;
 mod library;
+mod navigator;
 mod workspace;
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
@@ -440,12 +441,26 @@ fn app() -> impl IntoView {
             focus()
         }
         if e.ctrl_key() || e.meta_key() {
-            match e.key().as_str() {
+            if !u.modal.get_untracked().is_empty() {
+                return;
+            }
+            match e.key().to_ascii_lowercase().as_str() {
+                "p" if u.mode() == 1 && u.state.with_untracked(|s| s.project.is_some()) => {
+                    e.prevent_default();
+                    navigator::open(u, e.shift_key());
+                }
+                "f" if u.mode() == 1
+                    && e.shift_key()
+                    && u.state.with_untracked(|s| s.project.is_some()) =>
+                {
+                    e.prevent_default();
+                    navigator::select(u, ">Search project");
+                }
                 "s" if u.mode() == 1 && u.space.editing.get_untracked() => {
                     e.prevent_default();
                     u.space.save(u)
                 }
-                "Tab" => {
+                "tab" => {
                     e.prevent_default();
                     u.switch(1 - u.mode())
                 }
@@ -490,6 +505,7 @@ fn app() -> impl IntoView {
               {move||u.state.with(|s|s.mode==1&&s.project.is_some()).then(||view!{
               <div class="projectbar">{icon!("folder-open")}<strong>{move||u.state.with(|s|s.project.clone())}</strong><div class="grow"></div>
               {move||u.state.with(|s|s.output.as_ref().map(|(_,state,_)|state.clone())).map(|state|view!{<button class="output-toggle" on:click=move |_|u.drawer.update(|x|*x = !*x)>{icon!("square-terminal")}{state}</button>})}
+              <button class="quick-open" title="Quick open (Ctrl+P) or commands (Ctrl+Shift+P)" on:click=move |_|navigator::open(u,false)>{icon!("search")}</button>
               <button class="terminal-open" title="PowerShell terminal" class:chosen=move||u.space.console.get() on:click=move |_|u.space.toggle_terminal(u)>{icon!("square-terminal")}</button>
      <button class="git-open" title="Source control" aria-expanded=move||u.git_visible.get().to_string() class:chosen=move||u.git_visible.get() on:click=move |_|git::open(u)>{icon!("git-branch")}{move||u.state.with(|s|s.repo.as_ref().map_or("Git".to_string(),|r|if r.branch.is_empty(){"Detached HEAD".into()}else{format!("Git · {}",r.branch)}))}</button>
            <button class="run" disabled=move||u.state.with(|s|s.checking||s.busy) on:click=move |_|u.modal.set("checks")>{icon!("circle-check")}"Run tests"</button></div>
@@ -525,6 +541,7 @@ fn app() -> impl IntoView {
               <div class="filebar">{icon!("square-terminal")}<strong>"Test output"</strong><span>{move||u.state.with(|s|s.output.as_ref().map(|o|o.1.clone()))}</span>
               {move||u.state.with(|s|s.checking).then(||view!{<button on:click=move |_|send(Cmd::Stop)>"Cancel"</button>})}
               <button title="Close output" on:click=move |_|u.drawer.set(false)>{icon!("x")}</button></div>
+              {move||u.state.with(|s|s.output.as_ref().map(|(_,_,text)|navigator::links(u,text)))}
               <pre>{move||u.state.with(|s|s.output.as_ref().map(|(cmd,_,log)|format!("{cmd}\n\n{log}")))}</pre></section>
               })}
               </main>
@@ -545,12 +562,26 @@ fn sidebar(u: Ui) -> impl IntoView {
     <div class="projects">
     <button class="new" on:click=move |_|{u.files.set(true);if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Folder)}else{u.notice.set("Save or discard open edits before changing projects.".into())}}>{icon!("folder-open")}"Open folder"</button>
     {move||u.state.with(|s|s.project.clone()).map(|name|view!{<button class="project" on:click=move |_|{u.right_hidden.set(false);u.git_visible.set(false);u.find.set(false);u.files.set(true)}>{icon!("folder")}{name}</button>})}
+    <details class="recent-folders" hidden=move||u.state.with(|s|s.recent.is_empty())>
+    <summary>"Recent folders"</summary>
+    {move||u.state.with(|s|s.recent.iter().map(|(t,path,n)|{
+       let id=*t;
+       let name=path.rsplit(['\\','/']).next().unwrap_or(path).to_owned();
+       view!{<button class="project resume" title=path.clone() on:click=move |_|{
+           if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Resume(id))}else{u.notice.set("Save or discard open edits before changing projects.".into())}
+       }>{icon!("folder")}<span>{name}</span><small>{n.to_string()}</small></button>}
+    }).collect_view())}
+    </details>
     </div>
-    <div class="section">{move||if code(){"Tasks"}else{"Recent"}}</div>
+    <div class="section session-head"><button class:selected=move||!u.state.with(|s|s.archive_view) on:click=move |_|send(Cmd::ArchiveView(false))>{move||if code(){"Tasks"}else{"Recent"}}</button>
+    <button class="archived-view" class:chosen=move||u.state.with(|s|s.archive_view) aria-pressed=move||u.state.with(|s|s.archive_view).to_string() on:click=move |_|send(Cmd::ArchiveView(!u.state.with_untracked(|s|s.archive_view)))>"Archived"</button></div>
     <nav>
     {move||u.state.with(|s|{let mode=s.mode;let current=s.thread;
-    view!{<div>{s.list.iter().map(|(id,title)|{let t=*id;let text=if title=="Untitled"{if mode==0{"New chat"}else{"New task"}}else{title};
-    view!{<button class="row" class:selected=t==current on:click=move |_|send(Cmd::Open(mode,t))>{icon!("message-square")}<span>{text.to_owned()}</span></button>}
+    view!{<div>{s.list.iter().map(|row|{let t=row.thread;let title=&row.title;let text=if title=="Untitled"{if mode==0{"New chat"}else{"New task"}}else{title};
+    let state=if s.running==Some(t){"Running"}else if t==current && s.preview.is_some(){"Review"}else{match row.state.as_str(){"Interrupted"|"Stopped"|"Needs attention"=>&row.state,_=>""}};
+    view!{<button class="row" title=text.to_string() class:selected=t==current on:click=move |_|send(Cmd::Open(mode,t))>
+    {if row.pinned{view!{<span class="pinned" title="Pinned">"★"</span>}.into_any()}else{icon!("message-square").into_any()}}
+    <span class="session-name">{text.to_owned()}</span>{(!state.is_empty()).then(||view!{<span class="session-state">{state.to_owned()}</span>})}</button>}
     }).collect_view()}{s.list.is_empty().then(||view!{<small>"No results"</small>})}</div>}.into_any()})
     }
     </nav>
@@ -560,7 +591,14 @@ fn sidebar(u: Ui) -> impl IntoView {
 }
 fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
     let prompt = m.prompt.clone();
-    let (question, items) = split_prompt(&prompt);
+    let (question, items) = split_prompt(prompt.strip_suffix(navigator::PLAN).unwrap_or(&prompt));
+    let id = m.id.parse::<i64>().unwrap_or(0);
+    let plan = u.mode() == 1
+        && m.state == "Complete"
+        && (m.prompt.ends_with(navigator::PLAN) || !m.checklist.is_empty());
+    let latest = u
+        .state
+        .with_untracked(|s| s.messages.last().is_some_and(|v| v.id == m.id));
     let answer = m.answer.clone();
     let transfer = answer.clone();
     let rendered = markdown(&answer);
@@ -573,9 +611,13 @@ fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
           {compare::answers(u,m)}
        <div hidden=!m.candidates.is_empty()>
        <div class="byline"><div class="brand">"M"</div><span title=m.model.clone()>{u.label(&m.model)}</span><small>{if m.state=="Complete"{String::new()}else{m.state.clone()}}</small></div>
-          <div class="answer" inner_html=rendered></div>
+          {if plan {view!{<details class="stats"><summary>"Original plan"</summary><div class="answer" inner_html=rendered></div></details>}.into_any()}else{view!{<div class="answer" inner_html=rendered></div>}.into_any()}}
+          {plan.then(||navigator::plan(u,m))}
+          {(!plan && !pending && u.mode()==1).then(||navigator::links(u,&m.answer))}
     {(!m.details.is_empty()).then(||view!{<details class="stats"><summary>"Request details"</summary><pre>{m.details.clone()}</pre></details>})}
           <div class="actions" hidden=pending>
+          {latest.then(||view!{<button class="retry-answer" title="Retry with the selected model" disabled=move||u.state.with(|s|s.busy||s.checking) on:click=move |_|u.retry()>{icon!("rotate-ccw")}"Retry"</button>})}
+          {(m.state=="Complete").then(||view!{<button title="Branch from this answer" class="fork-answer" on:click=move |_|send(Cmd::Fork(u.thread(),id))>{icon!("git-branch")}"Branch"</button>})}
           <button title="Copy answer" on:click=move |_|{let _=window().navigator().clipboard().write_text(&answer);}>{icon!("copy")}</button>
           <button title="Transfer answer to a new draft" on:click=move |_|{
           let selection=window().get_selection().ok().flatten().and_then(|s|s.to_string().as_string()).unwrap_or_default();
@@ -591,37 +633,37 @@ fn composer_view(u: Ui) -> impl IntoView {
     let code = move || u.state.with(|s| s.mode == 1);
 
     view! {
-          {move||(!u.notice.with(|s|s.is_empty())).then(||view!{<div class="notice">{move||u.notice.get()}<button title="Dismiss" on:click=move |_|u.notice.set(String::new())>{icon!("x")}</button></div>})}
-          <div class="composer">
-       {compare::picker(u)}
-          {move||chips(u,u.attachments.get(),true)}
-          <textarea id="draft" rows="2" placeholder=move||if code(){match u.intent.get(){"Edit"=>"Describe the outcome you want…","Plan"=>"What should we plan?",_=>"Ask about your code…"}}else{"Message Mata…"}
-          prop:value=move||u.draft.get() on:input=move|e|{
-          u.draft.set(event_target_value(&e));u.save_draft();
-          } on:keydown=move|e|{if e.key()=="Enter"&&!e.shift_key()&&!e.is_composing(){e.prevent_default();if !busy(){u.submit()}}}></textarea>
-          <div class="tools">
-          <button title="Attach text file" on:click=move |_|send(Cmd::Attach)>{icon!("plus")}</button>
-          <button class="model" title="Model and connection" on:click=move |_|u.modal.set("models")>{icon!("braces")}<span>{move||u.label(&u.model.get())}</span>{icon!("chevron-down")}</button>
-          <div class="grow"></div>
-          <button title="Generation settings" disabled=busy hidden=move||code()&&u.intent.get()=="Edit" on:click=move |_|u.modal.set("generation")>{icon!("sliders-horizontal")}</button>
-    <button class="compare-toggle" title="Compare local models" hidden=code disabled=busy class:chosen=move||u.comparing.get() on:click=move |_|{u.comparing.update(|v|*v = !*v);u.picks.set(vec![])}>{icon!("columns-2")}<span>"Compare"</span></button>
-       <button class="history" title="Exclude earlier messages from this send and follow-ups" class:chosen=move||u.fresh.get() on:click=move |_|u.fresh.update(|v|*v = !*v)>{icon!("history")}{move||if u.fresh.get(){"Fresh"}else{"History"}}</button>
-          <button class="submit" disabled=move||!busy()&&u.comparing.get()&&u.picks.with(|p|p.len()<2) title=move||if busy(){"Stop"}else{"Send"} on:click=move |_|u.submit()>{move||if busy(){icon!("square").into_any()}else{icon!("arrow-up").into_any()}}</button>
-          </div>
-          </div>
-          <div class="suggestions">
-          <button on:click=move |_|u.set_draft("Help me write ".into())>{icon!("feather")}"Write"</button>
-          <button on:click=move |_|u.set_draft("Explain in simple terms: ".into())>{icon!("book-open")}"Explain"</button>
-          <button on:click=move |_|u.set_draft("Brainstorm ideas for ".into())>{icon!("lightbulb")}"Brainstorm"</button>
-          </div>
-          <div class="tasktools">
-          <div class="intent">{["Ask","Plan","Edit"].into_iter().map(|kind|view!{<button class:chosen=move||u.intent.get()==kind on:click=move |_|{u.intent.set(kind);focus()}>{kind}</button>}).collect_view()}</div>
-          {move||u.state.with(|s|s.preview.is_some()).then(||view!{<button on:click=move |_|u.modal.set("review")>"Review"</button>})}
-          {move||u.state.with(|s|s.undo).then(||view!{<button on:click=move |_|u.modal.set("undo")>"Undo"</button>})}
-          </div>
-          <div class="foot"><small>{move||if u.fresh.get(){"Earlier messages excluded from this turn and follow-ups"}else{"Enter to send · Shift + Enter for a new line"}}</small>
-          <button disabled=busy on:click=move |_|u.retry()>{icon!("rotate-ccw")}"Retry last"</button></div>
-          }
+              {move||(!u.notice.with(|s|s.is_empty())).then(||view!{<div class="notice">{move||u.notice.get()}<button title="Dismiss" on:click=move |_|u.notice.set(String::new())>{icon!("x")}</button></div>})}
+              <div class="composer">
+           {compare::picker(u)}
+              {move||chips(u,u.attachments.get(),true)}
+              <textarea id="draft" rows="2" placeholder=move||if code(){match u.intent.get(){"Edit"=>"Describe the outcome you want…","Plan"=>"What should we plan?",_=>"Ask about your code…"}}else{"Message Mata…"}
+              prop:value=move||u.draft.get() on:input=move|e|{
+              u.draft.set(event_target_value(&e));u.save_draft();
+              } on:keydown=move|e|{if e.key()=="Enter"&&!e.shift_key()&&!e.is_composing(){e.prevent_default();if !busy(){u.submit()}}}></textarea>
+              <div class="tools">
+              <button title="Attach text file" on:click=move |_|send(Cmd::Attach)>{icon!("plus")}</button>
+              <button class="model" title="Model and connection" on:click=move |_|u.modal.set("models")>{icon!("braces")}<span>{move||u.label(&u.model.get())}</span>{icon!("chevron-down")}</button>
+              <div class="grow"></div>
+              <button title="Generation settings" disabled=busy hidden=move||code()&&u.intent.get()=="Edit" on:click=move |_|u.modal.set("generation")>{icon!("sliders-horizontal")}</button>
+        <button class="compare-toggle" title="Compare local models" hidden=code disabled=busy class:chosen=move||u.comparing.get() on:click=move |_|{u.comparing.update(|v|*v = !*v);u.picks.set(vec![])}>{icon!("columns-2")}<span>"Compare"</span></button>
+           <button class="history" title="Exclude earlier messages from this send and follow-ups" class:chosen=move||u.fresh.get() on:click=move |_|u.fresh.update(|v|*v = !*v)>{icon!("history")}{move||if u.fresh.get(){"Fresh"}else{"History"}}</button>
+              <button class="submit" disabled=move||!busy()&&u.comparing.get()&&u.picks.with(|p|p.len()<2) title=move||if busy(){"Stop"}else{"Send"} on:click=move |_|u.submit()>{move||if busy(){icon!("square").into_any()}else{icon!("arrow-up").into_any()}}</button>
+              </div>
+              </div>
+              <div class="suggestions">
+              <button on:click=move |_|u.set_draft("Help me write ".into())>{icon!("feather")}"Write"</button>
+              <button on:click=move |_|u.set_draft("Explain in simple terms: ".into())>{icon!("book-open")}"Explain"</button>
+              <button on:click=move |_|u.set_draft("Brainstorm ideas for ".into())>{icon!("lightbulb")}"Brainstorm"</button>
+              </div>
+              <div class="tasktools">
+              <div class="intent">{["Ask","Plan","Edit"].into_iter().map(|kind|view!{<button class:chosen=move||u.intent.get()==kind on:click=move |_|{u.intent.set(kind);focus()}>{kind}</button>}).collect_view()}</div>
+              {move||u.state.with(|s|s.preview.is_some()).then(||view!{<button on:click=move |_|u.modal.set("review")>"Review"</button>})}
+              {move||u.state.with(|s|s.undo).then(||view!{<button on:click=move |_|u.modal.set("undo")>"Undo"</button>})}
+              </div>
+              <div class="foot"><small>{move||if u.fresh.get(){"Earlier messages excluded from this turn and follow-ups"}else{"Enter to send · Shift + Enter for a new line"}}</small>
+    </div>
+              }
 }
 fn dialogs(u: Ui) -> impl IntoView {
     let close = move || {
@@ -633,6 +675,8 @@ fn dialogs(u: Ui) -> impl IntoView {
                 <section role="dialog" aria-modal="true" on:click=|e|e.stop_propagation()>
                 <button class="close" title="Close" on:click=move |_|close()>{icon!("x")}</button>
                 {move||match u.modal.get(){
+                "navigate"=>navigator::palette(u).into_any(),
+                "plan"=>navigator::edit_plan(u).into_any(),
                 "generation"=>generation::panel(u).into_any(),
           "terminal"=>workspace::approval(u).into_any(),
     "library"=>library::panel(u).into_any(),
@@ -678,6 +722,10 @@ fn dialogs(u: Ui) -> impl IntoView {
                 "session"=>view!{
                 <h2>"Session details"</h2><label for="title">"Name"</label>
                 <input id="title" class="box" value=u.state.with_untracked(|s|s.title.clone())/>
+                <div class="session-tools">
+                <button class="pin" class:chosen=move||u.state.with(|s|s.pinned) on:click=move |_|{send(u.state.with_untracked(|s|Cmd::Mark(s.thread,!s.pinned,s.archived)));close()}>{move||if u.state.with(|s|s.pinned){"Unpin"}else{"Pin to top"}}</button>
+                <button class="archive" on:click=move |_|{send(u.state.with_untracked(|s|Cmd::Mark(s.thread,s.pinned,!s.archived)));close()}>{move||if u.state.with(|s|s.archived){"Restore"}else{"Archive"}}</button>
+                </div>
                 <footer><button class="danger" on:click=move |_|u.modal.set("delete")>"Delete…"</button><button class="primary" on:click=move |_|{send(Cmd::Rename(u.thread(),field("title")));close()}>"Save"</button></footer>
                 }.into_any(),
                 "review"|"delete"|"undo"|"import"=>{
@@ -708,6 +756,12 @@ fn rail(u: Ui) -> impl IntoView {
              <div hidden=move||!u.git_visible.get()>{git::panel(u)}</div>
        <div hidden=move||u.git_visible.get()||!u.find.get()>
              <label class="search">{icon!("search")}<input placeholder="Find text · Enter" aria-label="Find project text" id="grep" on:keydown=move |e|if e.key()=="Enter"{send(Cmd::Find(field("grep")))}/></label>
+             <details class="local-replace"><summary>"Replace in project"</summary>
+             <label class="search"><input id="replacement" placeholder="Replace with" aria-label="Replace with"/></label>
+             <small>"Exact case · all indexed text files"</small>
+             <button class="reviewbtn primary" disabled=move||u.state.with(|s|s.busy||s.checking||s.preview.is_some())||!u.space.dirty.get().is_empty() on:click=move |_|send(Cmd::Replace(u.thread(),field("grep"),field("replacement")))>"Preview replacements"</button>
+             {move||(!u.space.dirty.get().is_empty()).then_some("Save open edits first.")}
+             </details>
              {move||u.state.with(|s|s.matches.iter().map(|hit|{let path=hit.path.clone();let line=hit.line;
              view!{<button class="hit" on:click=move |_|send(Cmd::Jump(path.clone(),line))><strong>{format!("{}:{}",hit.path,line)}</strong><span>{hit.text.clone()}</span></button>}
              }).collect_view())}

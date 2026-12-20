@@ -70,7 +70,7 @@ try{
  await page.locator('.submit').click()
  await page.getByText('Stopped',{exact:true}).first().waitFor()
  await shot('stopped')
- await page.getByText('Retry last').click()
+ await page.locator('.retry-answer').click()
  await page.locator('article').nth(1).waitFor()
  await page.locator('[title="Send"]').waitFor({timeout:120000})
  assert.match(await page.locator('.answer').last().innerText(),/ochre/i)

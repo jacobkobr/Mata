@@ -82,6 +82,10 @@ impl Db {
         if v[0][0] != "5" {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
         }
+        db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS turns_thread_id ON turns(thread,id);
+        CREATE INDEX IF NOT EXISTS threads_project ON threads(mode,project,id)")?;
+        db.sql("CREATE TABLE IF NOT EXISTS plans(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE, checklist TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS library(id INTEGER PRIMARY KEY AUTOINCREMENT, record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS preferences(mode INTEGER PRIMARY KEY, options TEXT NOT NULL);CREATE TABLE IF NOT EXISTS provenance(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE, details TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS comparisons(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE,port INTEGER NOT NULL,body TEXT NOT NULL,variants TEXT NOT NULL,choice INTEGER NOT NULL DEFAULT -1)")?;
@@ -113,9 +117,41 @@ impl Db {
     }
     #[cfg(test)]
     pub fn history(&self, mode: i32, query: &str) -> Result<Rows> {
-        self.scoped_history(mode, query, "")
+        self.scoped_history(mode, query, "", false)
     }
-    pub fn scoped_history(&self, mode: i32, query: &str, project: &str) -> Result<Rows> {
+    /// Copy a conversation prefix as context. Never copy executable actions,
+    /// mutable candidate requests, pending approvals, drafts or undo records.
+    pub fn fork(&self, source: mata_shared::Thread, through: i64) -> Result<mata_shared::Thread> {
+        let t = source.0;
+        self.sql("BEGIN IMMEDIATE")?;
+        let run = || -> Result<_> {
+            let row=self.sql(&format!("INSERT INTO threads(mode,project,title)
+              SELECT mode,project,'Branch · '||substr(title,1,52) FROM threads WHERE id={t}
+              AND EXISTS(SELECT 1 FROM turns WHERE thread={t} AND id={through} AND state='Complete');
+              SELECT changes(),last_insert_rowid()"))?;
+            if row[0][0] != "1" {
+                return Err("Select a completed answer to branch.".into());
+            }
+            let next: i64 = row[0][1].parse().map_err(|_| "Invalid thread")?;
+            self.sql(&format!("INSERT INTO turns(thread,prompt,answer,model,state,clean)
+              SELECT {next},prompt,answer,model,state,clean FROM turns WHERE thread={t} AND id<={through} ORDER BY id"))?;
+            let map=format!("WITH old AS (SELECT id,row_number() OVER (ORDER BY id) AS n FROM turns WHERE thread={t} AND id<={through}),
+              new AS (SELECT id,row_number() OVER (ORDER BY id) AS n FROM turns WHERE thread={next})");
+            self.sql(&format!("{map} INSERT INTO provenance SELECT new.id,details FROM old JOIN new USING(n) JOIN provenance ON turn=old.id;
+              {map} INSERT INTO plans SELECT new.id,checklist FROM old JOIN new USING(n) JOIN plans ON turn=old.id; COMMIT"))?;
+            Ok(mata_shared::Thread(next))
+        };
+        run().inspect_err(|_| {
+            let _ = self.sql("ROLLBACK");
+        })
+    }
+    pub fn scoped_history(
+        &self,
+        mode: i32,
+        query: &str,
+        project: &str,
+        archived: bool,
+    ) -> Result<Rows> {
         let scope = q(project);
         let filter = if query.trim().is_empty() {
             String::new()
@@ -127,7 +163,10 @@ impl Db {
             )
         };
         self.sql(&format!(
-            "SELECT id,title FROM threads WHERE mode={mode} AND project={scope}{filter} ORDER BY id DESC LIMIT 200"
+            "SELECT id,title,coalesce(pinned,0),
+                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),'')
+             FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND project={scope}
+             AND coalesce(archived,0)={archived}{filter} ORDER BY coalesce(pinned,0) DESC,coalesce(seen,0) DESC,id DESC LIMIT 200"
         ))
     }
 }
@@ -152,6 +191,19 @@ mod tests {
         assert_eq!(db.history(0, "beryl")?.len(), 1);
         assert!(db.history(1, "beryl")?.is_empty());
         assert_eq!(db.sql("SELECT state FROM turns")?[0][0], "Interrupted");
+        db.sql("INSERT INTO turns(thread,prompt,answer,model,state,clean) VALUES(1,'first','chosen','Qwen','Complete',1),(1,'later','excluded','Qwen','Complete',0);INSERT INTO plans VALUES(2,'- [ ] test');INSERT INTO provenance VALUES(2,'seed 1');INSERT INTO tasks VALUES(1,'{}')")?;
+        let origin = mata_shared::Thread(1);
+        assert!(db.fork(origin, 1).is_err());
+        let branch = db.fork(origin, 2)?.0;
+        assert_eq!(
+            db.sql(&format!("SELECT count(*) FROM turns WHERE thread={branch}"))?[0][0],
+            "2"
+        );
+        assert_eq!(db.sql(&format!("SELECT answer,clean,checklist,details FROM turns JOIN plans ON plans.turn=id JOIN provenance ON provenance.turn=id WHERE thread={branch}"))?[0],["chosen","1","- [ ] test","seed 1"]);
+        assert!(
+            db.sql(&format!("SELECT record FROM tasks WHERE thread={branch}"))?
+                .is_empty()
+        );
         db.sql("DELETE FROM threads")?;
         assert!(db.sql("SELECT * FROM words")?.is_empty());
         drop(db);

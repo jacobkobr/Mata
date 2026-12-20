@@ -210,6 +210,55 @@ impl Version {
     }
 }
 impl Batch {
+    /// Build a separate manual proposal from indexed files. Never silently
+    /// trim a replacement set at the search preview's line or byte limit.
+    pub fn replace(p: &Project, find: &str, new: &str) -> Result<(Self, usize)> {
+        if find.trim().is_empty()
+            || find.len() > 200
+            || new.len() > 4096
+            || find == new
+            || find.contains(['\r', '\n', '\0'])
+            || new.contains(['\r', '\n', '\0'])
+        {
+            return Err("Use a nonempty single-line search and a different replacement.".into());
+        }
+        let mut bytes = 0;
+        let mut count = 0;
+        let mut batch = Self::default();
+        for path in &p.paths {
+            let Ok(text) = p.read(path) else { continue };
+            bytes += text.len();
+            if bytes > 8 * 1024 * 1024 {
+                return Err("Project exceeds 8 MiB. Use Find in the editor.".into());
+            }
+            let n = text.matches(find).count();
+            if n == 0 {
+                continue;
+            }
+            count += n;
+            if batch.files.len() >= 100 || text.len() - n * find.len() + n * new.len() > 131072 {
+                return Err("Replacement exceeds 100 files or 128 KiB per file.".into());
+            }
+            let content = text.replace(find, new);
+            batch.update(
+                p,
+                vec![Operation::Write {
+                    path: path.clone(),
+                    content,
+                }],
+            )?;
+            if batch.files.get(path).and_then(|f| f.base.as_ref()) != Some(&text) {
+                return Err(format!(
+                    "{path} changed while preparing the preview. Search again."
+                ));
+            }
+        }
+        if count == 0 {
+            return Err("No exact, case-sensitive matches in indexed text files.".into());
+        }
+        Ok((batch, count))
+    }
+
     pub fn display(&self) -> Vec<DiffFile> {
         self.files
             .iter()
@@ -450,6 +499,33 @@ fn write_version(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_replacement_is_reviewable_and_reversible() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("manual-")
+            .tempdir()
+            .unwrap();
+        let a = dir.path().join("one.txt");
+        let b = dir.path().join("two.txt");
+        let original = "\u{feff}word Word word\r\n";
+        fs::write(&a, original).unwrap();
+        fs::write(&b, "word").unwrap();
+        let p = Project::open(dir.path().into())?;
+        assert!(Batch::replace(&p, "", "other").is_err());
+        let (mut batch, n) = Batch::replace(&p, "word", "phrase")?;
+        assert_eq!(n, 3);
+        assert_eq!(fs::read_to_string(&a).unwrap(), original);
+        batch.toggle("two.txt", None, false)?;
+        let undo = batch.apply(dir.path())?;
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "\u{feff}phrase Word phrase\r\n"
+        );
+        assert_eq!(fs::read_to_string(&b).unwrap(), "word");
+        undo.apply(dir.path())?;
+        assert_eq!(fs::read_to_string(a).unwrap(), original);
+        Ok(())
+    }
     #[test]
     fn reject_partial_and_stale_writes_and_reverse() -> Result<()> {
         let dir = tempfile::Builder::new()

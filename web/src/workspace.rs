@@ -19,6 +19,9 @@ extern "C" {
 }
 #[derive(Copy, Clone)]
 pub(super) struct Workspace {
+    pub plan: RwSignal<(i64, String)>,
+    pub query: RwSignal<String>,
+    pub index: RwSignal<usize>,
     pub editing: RwSignal<bool>,
     pub tabs: RwSignal<Vec<String>>,
     pub dirty: RwSignal<Vec<String>>,
@@ -29,6 +32,9 @@ pub(super) struct Workspace {
 impl Workspace {
     pub fn new() -> Self {
         Self {
+            plan: RwSignal::new((0, String::new())),
+            query: RwSignal::new(String::new()),
+            index: RwSignal::new(0),
             editing: RwSignal::new(false),
             tabs: RwSignal::new(vec![]),
             dirty: RwSignal::new(vec![]),
