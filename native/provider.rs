@@ -11,7 +11,7 @@ use std::{
 pub enum Event {
     Text(String),
     Done,
-    Models(Vec<String>),
+    Models(Vec<mata_shared::Model>),
     Failed(String),
 }
 pub struct Request {
@@ -83,24 +83,7 @@ impl Request {
                     let v: Value = serde_json::from_reader(output.take(1024 * 1024)).map_err(
                         |_| "Start a local OpenAI-compatible server and check its port.",
                     )?;
-                    let names: Vec<_> = v["data"]
-                        .as_array()
-                        .ok_or("Expected a model list")?
-                        .iter()
-                        .flat_map(|m| {
-                            m["aliases"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(Value::as_str)
-                                .chain(m["id"].as_str())
-                        })
-                        .filter(|s| {
-                            !s.is_empty() && s.len() < 256 && !s.chars().any(char::is_control)
-                        })
-                        .take(100)
-                        .map(str::to_owned)
-                        .collect();
+                    let names = discover(&v)?;
                     if names.is_empty() {
                         return Err("No models found. Load a model first.".into());
                     }
@@ -166,4 +149,57 @@ mod tests {
         assert!(decode("data: {}\n".as_bytes(), |_| true).is_err());
         assert!(decode("data: bad\n".as_bytes(), |_| true).is_err());
     }
+}
+
+fn discover(v: &Value) -> Result<Vec<mata_shared::Model>> {
+    let ok =
+        |name: &&str| !name.is_empty() && name.len() < 256 && !name.chars().any(char::is_control);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in v["data"]
+        .as_array()
+        .ok_or("Expected a local model list")?
+        .iter()
+        .take(100)
+    {
+        let Some(id) = row["id"].as_str().filter(ok) else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let alias = row["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .find(|v| *v == "mata-local")
+            .unwrap_or(id);
+        out.push(mata_shared::Model {
+            id: id.into(),
+            request: alias.into(),
+            status: row["status"]["value"]
+                .as_str()
+                .unwrap_or("available")
+                .chars()
+                .take(32)
+                .collect(),
+            context: row["meta"]["n_ctx"].as_u64(),
+            provider: row["owned_by"]
+                .as_str()
+                .unwrap_or("local")
+                .chars()
+                .take(60)
+                .collect(),
+        });
+    }
+    Ok(out)
+}
+#[test]
+fn aliases_are_not_competitors() {
+    let models=discover(&serde_json::json!({"data":[{"id":"Qwen/Qwen3-4B-GGUF:Q4_K_M","aliases":["mata-local","local-2"]}]})).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].request, "mata-local");
+    assert_eq!(models[0].label(), "Qwen3 · 4B");
+    assert_eq!(models[0].quant(), "Q4_K_M");
 }

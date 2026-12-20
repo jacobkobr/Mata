@@ -4,6 +4,7 @@ mod checks;
 mod db;
 mod desktop;
 mod engine;
+mod git;
 mod import;
 mod project;
 mod provider;

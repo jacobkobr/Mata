@@ -17,6 +17,7 @@ struct Bridge {
 fn translate(cmd: Command) -> Action {
     use Command::*;
     match cmd {
+        Git(t, op) => Action::Git(t, op),
         Find(s) => Action::Find(s),
         Jump(s, n) => Action::Jump(s, n),
         Open(m, t) => Action::Open(m, t),

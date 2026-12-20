@@ -13,6 +13,7 @@ pub struct Message {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
+    Git(Thread, GitAction),
     Find(String),
     Jump(String, usize),
     Open(i32, Thread),
@@ -43,6 +44,8 @@ pub enum Command {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct View {
+    pub git_result: Option<String>,
+    pub repo: Option<Repository>,
     pub matches: Vec<Hit>,
     pub line: Option<usize>,
     pub approval: Option<(u64, String)>,
@@ -69,6 +72,7 @@ pub struct View {
     pub connected: bool,
     pub status: String,
     pub models: Vec<String>,
+    pub available: Vec<Model>,
     pub port: String,
     pub busy: bool,
     pub restore: bool,
@@ -94,4 +98,67 @@ pub struct Hit {
     pub path: String,
     pub line: usize,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum GitAction {
+    Worktree(String),
+    Refresh,
+    Inspect(String, bool),
+    Index(Option<usize>),
+    Review,
+    Commit(String),
+    Log(String),
+    Show(String),
+    Branch(String),
+    Switch(String),
+    Fetch,
+    Pull,
+    Push,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Repository {
+    pub branch: String,
+    pub head: String,
+    pub upstream: String,
+    pub remote: String,
+    pub destination: String,
+    pub branches: Vec<String>,
+    pub worktrees: Vec<String>,
+    pub entries: Vec<(String, String)>,
+    pub conflicts: bool,
+    pub title: String,
+    pub patch: String,
+    pub hunks: Vec<String>,
+    pub path: String,
+    pub staged: bool,
+    pub review: bool,
+    pub log: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub request: String,
+    pub status: String,
+    pub context: Option<u64>,
+    pub provider: String,
+}
+impl Model {
+    pub fn label(&self) -> String {
+        let name = self
+            .id
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.id)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        name.trim_end_matches("-GGUF")
+            .trim_end_matches(".gguf")
+            .replace('-', " · ")
+    }
+    pub fn quant(&self) -> &str {
+        self.id.rsplit_once(':').map_or("", |(_, suffix)| suffix)
+    }
 }

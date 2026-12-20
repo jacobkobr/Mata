@@ -209,3 +209,55 @@ summary{cursor:pointer}
 .hit span{margin-top:5px;font-family:Mono,monospace;color:var(--muted)}
 .rail .tabs button{padding:6px 8px;font-size:12px}
 .editor pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+
+.git-open{font-size:13px;max-width:34%;overflow:hidden;white-space:nowrap}
+.git-open.chosen,.gitrow.selected{color:var(--accent);background:var(--soft)}
+.gitmode .rail{width:282px;display:block;padding:10px 14px}
+.gitmode .tabs{justify-content:space-between}
+.gitmode .source{font-size:13px}
+.source-head,.gitbuttons,.branch{display:flex;align-items:center;gap:6px}
+.source-head{margin:10px 0 0;font-size:14px}
+.gitnotice{font-size:12px;line-height:1.5;color:var(--accent);overflow-wrap:anywhere}
+.gitnotice.quiet{color:var(--muted)}
+.source p{line-height:1.55;color:var(--mid)}
+.gitbuttons{flex-wrap:wrap;padding:7px 0}
+.gitbuttons strong{flex:1;overflow:hidden;text-overflow:ellipsis}
+.source button,.gitdetail button{font-size:13px;padding:7px 10px;min-height:32px}
+.source .plain{padding:4px}
+.git-review,.git-connect{width:100%;margin-bottom:10px}
+.gitgroup,.gitmore{border-top:1px solid var(--border);padding:6px 0}
+.source summary{cursor:pointer;font-weight:550;padding:6px 0}
+.gitrow{display:flex;width:100%;gap:10px;justify-content:start;text-align:left;white-space:nowrap}
+.gitrow b{color:var(--accent);font:12px Mono}
+.gitrow span{overflow:hidden;text-overflow:ellipsis}
+.gitbranches{font-size:12px;padding:8px 0}
+.gitbranches h4{font-weight:560;margin:16px 0 4px}
+.gitbranches .box,.gitdetail .box{margin:8px 0}
+.gitbranches .gitbuttons button,.git-create,.stage-hunk{border:1px solid var(--border);background:var(--card)}
+.gitbuttons button:not(.primary):hover,.source button:not(.primary):hover,.stage-hunk:hover{background:var(--hover)}
+.worktree{width:100%;text-align:left;justify-content:start}
+.source .destination{font-size:12px;overflow-wrap:anywhere;word-break:break-word}
+.decision{margin:10px 0;padding:12px;background:var(--side);border-radius:12px;border:1px solid var(--border)}
+.gitbody[inert]{opacity:.62}
+.gitdetail{flex:1;min-width:0;padding:0 14px 16px;overflow:auto;border-right:1px solid var(--border);background:var(--card)}
+.gitdetail .filebar{font-size:13px;padding:8px 0;position:sticky;top:0;background:var(--card)}
+.gitdetail .filebar strong{overflow-wrap:anywhere}
+.gitdetail .stage-hunk{margin:14px 0 4px;color:var(--accent)}
+.gitpatch{font-size:12px;white-space:pre;overflow:auto;margin:8px 0;padding:10px;max-height:none;border:1px solid var(--border);border-radius:10px}
+.gitpatch:empty{display:none}
+.gitpatch div{width:max-content;min-width:100%;min-height:1.5em}
+.gitdetail .git-commit{margin:6px 0}
+.gitdiff .chat{flex:0 0 35%;min-width:302px}
+.gitdiff .workspace .intro{display:none}
+.editor pre div{padding-left:48px;text-indent:-48px}
+.editor pre div>span{text-indent:0}
+@media(max-width:1300px){.gitdiff aside{display:none}.gitdiff .chat{flex-basis:32%}}
+@media(max-width:1020px){.gitmode aside{display:none}.gitdiff .chat{display:none}.gitmode .rail{width:260px}}
+@media(max-width:650px){.gitmode .chat{display:none}.gitmode .rail{width:100%}.gitdiff .rail{width:44%;min-width:195px}.gitmode .projectbar{padding:6px}}
+
+.provider-model{display:grid;grid-template-columns:1fr auto auto;gap:5px 10px;width:100%;text-align:left;border:1px solid var(--border);padding:10px 12px;margin-bottom:8px}
+.provider-model b,.provider-model span{font:12px Mono;color:var(--accent)}
+.provider-model small{grid-column:1/-1;overflow-wrap:anywhere}
+.gitmode .tabs{justify-content:start;gap:8px}
+.gitmode .tabs button:last-child{margin-left:auto}

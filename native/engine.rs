@@ -16,6 +16,7 @@ enum Intent {
     Fresh,
 }
 pub enum Action {
+    Git(Thread, mata_shared::GitAction),
     Find(String),
     Jump(String, usize),
     RequestCheck(String),
@@ -118,6 +119,7 @@ impl Engine {
             return Err("Finish the running work or pending review first.".into());
         }
         let project = crate::project::Project::open(dir)?;
+        self.view.repo = None;
         self.view.project = Some(project.name.clone());
         self.view.files = project.paths.clone();
         self.view.file = None;
@@ -136,6 +138,7 @@ impl Engine {
         self.view.output = None;
     }
     fn reindex(&mut self) -> Result<()> {
+        self.view.matches.clear();
         if let Some(p) = &self.project {
             let p = crate::project::Project::open(p.root.clone())?;
             self.view.files = p.paths.clone();
@@ -385,7 +388,8 @@ impl Engine {
                 }
                 Ok(Event::Models(names)) => {
                     self.view.connected = true;
-                    self.view.models = names;
+                    self.view.models = names.iter().map(|item| item.request.clone()).collect();
+                    self.view.available = names;
                     return self.finish("Connected to local server").map(|_| true);
                 }
                 Ok(Event::Done) => {
@@ -591,6 +595,27 @@ impl Engine {
             _ if self.active.is_some() || self.checks.run.is_some() => {
                 return Err("Another request is running".into());
             }
+            Action::Git(t, op) if self.view.mode == 1 && current == t => {
+                use mata_shared::GitAction::*;
+                let p = self.project.as_ref().ok_or("Open a project first")?;
+                let changes_tree = matches!(op, Switch(_) | Branch(_) | Pull);
+                if changes_tree && (self.view.preview.is_some() || self.checks.pending.is_some()) {
+                    return Err(
+                        "Finish the proposal and pending check before changing branches.".into(),
+                    );
+                }
+                if let Worktree(ref path) = op {
+                    crate::git::execute(p, self.view.repo.as_ref(), op.clone())?;
+                    self.mount(path.into())?;
+                    return Ok(true);
+                }
+                let repo = crate::git::execute(p, self.view.repo.as_ref(), op)?;
+                self.view.repo = Some(repo);
+                self.view.status = "Git updated".into();
+                if changes_tree {
+                    self.reindex()?;
+                }
+            }
             Action::Edit(t, p, m, goal) if self.view.mode == 1 && current == t => {
                 self.start_edit(t, p, m, goal, String::new())?
             }
@@ -617,6 +642,7 @@ impl Engine {
                     self.view.status =
                         format!("Applied {} files. Rerun tests on disk.", undo.files.len());
                     task.undo = Some(undo);
+                    self.view.repo = None;
                 } else {
                     self.view.status = "Rejected. No file changed.".into()
                 }
@@ -634,6 +660,7 @@ impl Engine {
                     .ok_or("No change to undo")?
                     .apply(&self.project.as_ref().ok_or("No project")?.root)?;
                 task.log.push("Undid accepted files".into());
+                self.view.repo = None;
                 task.output = None;
                 save_task(&self.db, current, &task)?;
                 self.reindex()?;
@@ -655,6 +682,7 @@ impl Engine {
             Action::Test(p) => {
                 let port = port(&p)?;
                 self.view.connected = false;
+                self.view.available.clear();
                 self.view.port = p;
                 self.active = Some(Active {
                     request: Request::start(port, None)?,
@@ -830,6 +858,7 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
                 let _ = e.act(Action::Quit);
                 break;
             }
+            e.view.git_result = None;
             e.view.restore = false;
             e.view.line = None;
             e.view.import_notice = None;
@@ -844,6 +873,14 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             Ok(Action::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = e.act(Action::Quit);
                 break;
+            }
+            Ok(a @ Action::Git(..)) => {
+                let result = e.act(a);
+                e.view.git_result = Some(match &result {
+                    Ok(_) => "Git updated".to_owned(),
+                    Err(s) => s.clone(),
+                });
+                result
             }
             Ok(a) => e.act(a),
             Err(_) => e.poll(),
