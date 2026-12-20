@@ -53,3 +53,9 @@ tall
 CHANGELOG.md
 
 /target/
+
+/automation/node_modules/
+/automation/results/
+/web/dist/
+/gen/
+/tools-local/

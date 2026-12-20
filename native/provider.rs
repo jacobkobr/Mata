@@ -87,7 +87,7 @@ impl Request {
                         .as_array()
                         .ok_or("Expected a model list")?
                         .iter()
-                        .filter_map(|m| m["id"].as_str())
+                        .flat_map(|m|m["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(m["id"].as_str()))
                         .filter(|s| {
                             !s.is_empty() && s.len() < 256 && !s.chars().any(char::is_control)
                         })

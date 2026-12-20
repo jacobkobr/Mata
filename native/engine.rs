@@ -7,15 +7,14 @@ use crate::{
 use serde_json::json;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Thread(pub i64);
+use mata_shared::{Thread,Message,View};
 struct Turn(i64);
 enum Intent {
     Continue,
     Retry,
     Fresh,
 }
-pub enum Action {
+pub enum Action { Folder, Read(String), Attach, PickEdit(Thread,String,String,String),PickImport,
     Fresh(Thread, String, String, String),
     Open(i32, Thread),
     Search(String),
@@ -36,24 +35,6 @@ pub enum Action {
     Stop,
     Quit,
 }
-#[derive(Default, Clone)]
-pub struct View {
-    pub import_notice: Option<String>,
-    pub preview: Option<String>,
-    pub undo: bool,
-    pub accepted: Option<String>,
-    pub origin: Option<Thread>,
-    pub mode: i32,
-    pub thread: Thread,
-    pub list: Vec<(Thread, String)>,
-    pub draft: String,
-    pub text: String,
-    pub status: String,
-    pub models: Vec<String>,
-    pub port: String,
-    pub busy: bool,
-    pub restore: bool,
-}
 struct Active {
     request: Request,
     turn: Option<Turn>,
@@ -66,7 +47,7 @@ struct Reviews {
     ready: Option<(Thread, Change)>,
     undo: Option<(Thread, Change)>,
 }
-struct Engine {
+struct Engine { project:Option<crate::project::Project>,
     archive: Option<crate::import::Archive>,
     reviews: Reviews,
     db: Db,
@@ -83,8 +64,8 @@ impl Engine {
         let settings = db.sql("SELECT port,model FROM settings")?;
         view.port = settings[0][0].clone();
         view.models.push(settings[0][1].clone());
-        view.status = "Local only   ·   Test the port to list models. Ollama uses 11434.".into();
-        let mut e = Self {
+        view.status = "Local only".into();
+        let mut e = Self {project:None,
             archive: None,
             reviews: Reviews::default(),
             db,
@@ -96,8 +77,7 @@ impl Engine {
         Ok(e)
     }
     fn refresh(&mut self) -> Result<()> {
-        let v = &mut self.view;
-        v.busy = self.active.is_some();
+        let running=self.owner()?;let v=&mut self.view;v.running=(running.0>0).then_some(running);v.busy = self.active.is_some();
         v.preview = self
             .reviews
             .ready
@@ -119,26 +99,13 @@ impl Engine {
             "SELECT prompt,answer,model,state,id,clean FROM turns WHERE thread={} ORDER BY id",
             v.thread.0
         ))?;
-        v.text.clear();
-        for mut r in rows {
-            if r[5] == "1" {
-                v.text
-                    .push_str("New context - Earlier messages excluded\r\n\r\n");
-            }
-            if let Some(a) = &self.active
-                && a.turn.as_ref().is_some_and(|t| t.0.to_string() == r[4])
-            {
-                r[1].clone_from(&a.answer)
-            }
-            v.text.push_str(&format!(
-                "You\r\n{}\r\n\r\n{}   ·   {}\r\n{}\r\n\r\n",
-                r[0], r[2], r[3], r[1]
-            ));
-        }
-        if v.text.is_empty() {
-            v.text=if v.mode==0{"What would you like to explore?\r\n\r\nMessages stay in this profile. Choose a local model above."}else{"Work on a file\r\n\r\nAsk   ·   Add a file, write a question and send.\r\n\r\nEdit   ·   Describe a one-line fix, then choose Propose and select a file.\r\nReview the change before it reaches disk."}.into()
-        }
-        v.text = v.text.replace("\r\n", "\n").replace('\n', "\r\n");
+        v.title=self.db.sql(&format!("SELECT title FROM threads WHERE id={}",v.thread.0))?.first().ok_or("Missing session")?[0].clone();
+ v.messages.clear();
+ for row in rows{
+ let [prompt,mut answer,model,state,id,clean]:[String;6]=row.try_into().map_err(|_|"Unexpected turn record")?;
+ if let Some(a)=&self.active && a.turn.as_ref().is_some_and(|t|t.0.to_string()==id){answer.clone_from(&a.answer)}
+ v.messages.push(Message{id,prompt,answer,model,state,clean:clean=="1"});
+ }
         Ok(())
     }
     fn open(&mut self, mode: i32, t: Thread) -> Result<()> {
@@ -206,7 +173,7 @@ impl Engine {
                     dirty = true
                 }
                 Ok(Event::Models(names)) => {
-                    self.view.models = names;
+                    self.view.connected=true;self.view.models = names;
                     return self.finish("Connected to local server").map(|_| true);
                 }
                 Ok(Event::Done) => {
@@ -265,7 +232,28 @@ impl Engine {
                 }
             }
 
-            Action::Open(m, t) => self.open(m, t)?,
+            Action::Folder if self.view.mode==1=>{
+ if let Some(dir)=rfd::FileDialog::new().set_title("Open read-only workspace").pick_folder(){
+ let project=crate::project::Project::open(dir)?;
+ self.view.project=Some(project.name.clone());self.view.files=project.paths.clone();self.view.file=None;self.project=Some(project);
+ self.view.status="Read only".into();
+ }else{return Ok(false)}
+ },
+ Action::Read(path) if self.view.mode==1=>{
+ let project=self.project.as_ref().ok_or("Open a project first")?;
+ self.view.file=Some((path.clone(),project.read(&path)?));
+ },
+ Action::Attach=>{if let Some(path)=rfd::FileDialog::new().set_title("Attach text to draft").pick_file(){
+ self.view.attachment=Some(format!("--- {} ---
+{}",path.file_name().unwrap_or_default().to_string_lossy(),crate::source::read(&path)?));
+ }else{return Ok(false)}},
+ Action::PickImport=>{if let Some(path)=rfd::FileDialog::new().set_title("Choose legacy chats.json to preview chats and adjacent messages.json").pick_file(){return self.act(Action::Import(path))}return Ok(false)},
+ Action::PickEdit(t,p,m,task) if t==current&&self.view.mode==1&&self.active.is_none()=>{
+ let Some(path)=rfd::FileDialog::new().set_title("Choose a file to send for a one-line edit").pick_file() else{return Ok(false)};
+ let approved=rfd::MessageDialog::new().set_title("Propose change").set_description(format!("Send all of {} with this task and completed history to {} at 127.0.0.1:{}? You will review before applying.",path.display(),m,p)).set_buttons(rfd::MessageButtons::YesNo).show();
+ if approved==rfd::MessageDialogResult::Yes{return self.act(Action::Propose(t,p,m,task,path))}return Ok(false)
+ },
+ Action::Open(m, t) => self.open(m, t)?,
             Action::New(m) => self.create(m)?,
             Action::Search(s) => {
                 self.query = s;
@@ -365,7 +353,7 @@ impl Engine {
                 }
             }
             Action::Test(p) => {
-                let port = port(&p)?;
+                let port = port(&p)?;self.view.connected=false;self.view.port=p;
                 self.active = Some(Active {
                     request: Request::start(port, None)?,
                     turn: None,
@@ -422,7 +410,9 @@ impl Engine {
             }
         }
         msgs.push(json!({"role":"user","content":text}));
-        let body = json!({"model":model,"messages":msgs,"stream":true});
+        let mut body=json!({"model":model,"messages":msgs,"stream":true});
+ if model=="mata-local"{ body["chat_template_kwargs"]=json!({"enable_thinking":false}); }
+ self.view.port=p;
         if body.to_string().len() > 1024 * 1024 {
             return Err("Context exceeds 1 MiB. Start a new session.".into());
         }
@@ -489,7 +479,7 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             }
             e.view.restore = false;
             e.view.import_notice = None;
-            e.view.accepted = None;
+            e.view.accepted = None;e.view.attachment=None;
         }
         let result = match rx.recv_timeout(if e.active.is_some() {
             Duration::from_millis(22)

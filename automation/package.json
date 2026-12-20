@@ -1,0 +1,1 @@
+{"name":"mata-visual-tests","private":true,"type":"module","scripts":{"test":"node visual.mjs"},"devDependencies":{"@fontsource-variable/geist":"^5.3.1","@fontsource-variable/geist-mono":"^5.3.1","@tauri-apps/cli":"^2.13.1","lucide-static":"^1.94.0","playwright":"1.61.1","webdriverio":"^9.32.0"}}

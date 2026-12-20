@@ -3,7 +3,8 @@ mod db;
 mod engine;
 mod import;
 mod provider;
-mod window;
+mod desktop;
+mod project;
 fn main() {
     let path = std::env::var_os("MATA_PROFILE")
         .map(std::path::PathBuf::from)
@@ -12,7 +13,7 @@ fn main() {
                 .join("MataRust")
         });
     if std::fs::create_dir_all(&path).is_err() {
-        window::alert("Cannot create Mata profile.");
+        desktop::alert("Cannot create Mata profile.");
         return;
     }
     let Ok(_lock) = std::os::windows::fs::OpenOptionsExt::share_mode(
@@ -23,14 +24,14 @@ fn main() {
         0,
     )
     .open(path.join("session.lock")) else {
-        window::alert("Profile is locked or inaccessible.");
+        desktop::alert("Profile is locked or inaccessible.");
         return;
     };
     let Some(file) = path.join("history.sqlite3").to_str().map(String::from) else {
-        window::alert("Invalid profile path");
+        desktop::alert("Invalid profile path");
         return;
     };
-    window::run(file);
+    desktop::run(file);
 }
 mod replace;
 mod review;

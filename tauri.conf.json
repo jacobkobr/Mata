@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mata",
+  "version": "0.1.0",
+  "identifier": "com.mata.workspace",
+  "build": {
+    "frontendDist": "web/dist",
+    "beforeBuildCommand": "cd web && trunk build --release"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Mata",
+        "width": 1220,
+        "height": 810,
+        "minWidth": 650,
+        "minHeight": 500,
+        "backgroundColor": "#fafaf8"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'",
+      "capabilities": [
+        {
+          "identifier": "main-ui",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "core:default"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "public/icons/mata.ico"
+    ]
+  }
+}

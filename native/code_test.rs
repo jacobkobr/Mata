@@ -117,7 +117,7 @@ fn proposed_fix() -> Result<()> {
             thread::sleep(Duration::from_millis(10));
             e.poll()?;
         }
-        assert!(!e.view.text.contains("double"));
+        assert!(!e.view.messages.iter().any(|m|m.prompt.contains("double")));
         assert!(e.view.preview.is_none());
         e.open(1, t)?;
         assert!(e.view.preview.as_ref().unwrap().contains("n*2"));
@@ -148,7 +148,7 @@ fn proposed_fix() -> Result<()> {
     assert_eq!(e.view.mode, 1);
     assert_eq!(e.view.draft, "approved");
     assert_eq!(e.view.origin, Some(chat));
-    assert!(!e.view.text.contains("private"));
+    assert!(!e.view.messages.iter().any(|m|m.prompt.contains("private")));
     e.act(Action::Back)?;
     assert_eq!(e.view.thread, chat);
     server.join().unwrap();
