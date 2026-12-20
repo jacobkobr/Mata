@@ -40,7 +40,18 @@ const CLICK: u32 = WM_APP + 1;
 unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
     // Only Windows invokes this callback with the registered class's parameters.
     unsafe {
+        let dark = GetWindowLongPtrW(h, GWLP_USERDATA) != 0;
+        let paper = if dark { 0x252321 } else { 0xf6f9fa };
+        let ink = if dark { 0xe7eeef } else { 0x302b26 };
         match msg {
+            WM_ERASEBKGND => {
+                let mut rect = RECT::default();
+                GetClientRect(h, &mut rect);
+                let fill = CreateSolidBrush(paper);
+                FillRect(a as HDC, &rect, fill);
+                DeleteObject(fill);
+                1
+            }
             WM_COMMAND => {
                 if a >> 16 == 0 || a >> 16 == 1 {
                     PostMessageW(h, CLICK, a & 65535, 0);
@@ -58,6 +69,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
                     0x584c31
                 } else if selected {
                     0x525b25
+                } else if dark {
+                    0x423d37
                 } else {
                     0xe6eceb
                 };
@@ -69,7 +82,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
                     if selected || item.itemState & 1 != 0 {
                         0xffffff
                     } else {
-                        0x302b26
+                        ink
                     },
                 );
                 SetBkMode(dc, TRANSPARENT as i32);
@@ -95,17 +108,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: usize, b: isize) -> isize {
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 let dc = a as HDC;
-                let bg = if matches!(GetDlgCtrlID(b as HWND), 8 | 9 | 10 | 11 | 15 | 16) {
-                    0xffffff
+                let bg = if msg == WM_CTLCOLOREDIT || matches!(GetDlgCtrlID(b as HWND), 5 | 10) {
+                    if dark { 0x302d2a } else { 0xffffff }
                 } else {
-                    0xf6f9fa
+                    paper
                 };
                 SetTextColor(
                     dc,
                     if GetDlgCtrlID(b as HWND) == 14 {
-                        0x526332
+                        if dark { 0xc3e7a0 } else { 0x526332 }
                     } else {
-                        0x302b26
+                        ink
                     },
                 );
                 SetBkColor(dc, bg);
@@ -137,7 +150,8 @@ fn layout(c: &[HWND], x: i32, y: i32) {
     place(18, left, 24, 118, 28);
     place(8, left + 118, 20, 66, 30);
     place(12, left + 192, 18, 70, 32);
-    place(9, left + 274, 20, width - 274, 320);
+    place(9, left + 274, 20, width - 356, 320);
+    place(27, left + width - 72, 18, 72, 32);
     place(10, left, 79, width, y - 295);
     place(14, left, y - 206, width, 42);
     place(11, left, y - 158, width, 90);
@@ -256,6 +270,7 @@ pub fn run(path: String) {
             ("BUTTON", "Fresh send", 0),
             ("BUTTON", "To Code", 0),
             ("BUTTON", "Back", 0),
+            ("BUTTON", "Dark", 0),
         ] {
             let ctrl = CreateWindowExW(
                 0,
@@ -305,6 +320,7 @@ pub fn run(path: String) {
         let mut size = (0, 0);
         let mut previous = String::new();
         let mut search = String::new();
+        let mut scroll = std::collections::BTreeMap::new();
         let mut remembered = [Thread(0); 2];
         #[cfg(test)]
         let mut smoke = checkpoint::Smoke::default();
@@ -394,11 +410,22 @@ pub fn run(path: String) {
                         }
                         SendMessageW(c[9], CB_SETCURSEL, 0, 0);
                     }
-                    if v.text != next.text {
+                    if v.text != next.text || next.restore {
+                        let mut info = SCROLLINFO {
+                            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                            fMask: SIF_ALL,
+                            ..Default::default()
+                        };
+                        let reading = GetScrollInfo(c[10], SB_VERT, &mut info) != 0
+                            && info.nPos + (info.nPage as i32) < info.nMax;
+                        let line = SendMessageW(c[10], 0xce, 0, 0);
+                        scroll.insert(v.thread.0, if reading { line } else { 100000 });
+                        let target = scroll.get(&next.thread.0).copied().unwrap_or(100000);
+
                         set(c[10], &next.text);
-                        // Keep the caret at the newest text.
+                        // EM_LINESCROLL counts from the first line after SetWindowText.
                         SendMessageW(c[10], 0xb1, usize::MAX, -1);
-                        SendMessageW(c[10], 0xb6, 0, 100000);
+                        SendMessageW(c[10], 0xb6, 0, target);
                     }
                     ShowWindow(
                         c[24],
@@ -474,7 +501,7 @@ pub fn run(path: String) {
                     13
                 };
                 let t = v.thread;
-                action=match button{
+                action = match button {
  1|2=>Some(Open(button as i32-1,remembered[button-1])),
  3=>Some(New(v.mode)),
  5=>v.list.get(SendMessageW(c[5],LB_GETCURSEL,0,0) as usize).map(|r|Open(v.mode,r.0)),
@@ -491,6 +518,12 @@ pub fn run(path: String) {
  else if MessageBoxW(h,w("Copy only the selection into a new local draft? Review it there before sending.").as_ptr(),w("Transfer selection").as_ptr(),MB_YESNO|MB_DEFBUTTON2)==IDYES{Some(Handoff(t,selection))}else{None}
  },
  26=>Some(Back),
+ 27=>{
+ let dark=GetWindowLongPtrW(h,GWLP_USERDATA)==0;
+ SetWindowLongPtrW(h,GWLP_USERDATA,isize::from(dark));
+ set(c[27],if dark{"Light"}else{"Dark"});
+ RedrawWindow(h,null(),null_mut(),RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_ERASE);
+ None},
  12=>Some(Test(get(c[8]))),
  13 if v.busy=>Some(Stop),
  13=>Some(Send(t,get(c[8]),get(c[9]),get(c[11]))),

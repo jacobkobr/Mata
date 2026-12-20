@@ -232,10 +232,8 @@ impl Engine {
                     t.0
                 ))?;
                 a.last = Instant::now();
-                self.refresh()?;
-            } else {
-                self.refresh()?;
             }
+            self.refresh()?;
         }
         Ok(dirty)
     }

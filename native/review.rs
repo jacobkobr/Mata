@@ -111,7 +111,10 @@ impl Change {
             if read(path)? != self.original.text {
                 return Err("File changed. Review the latest version.".into());
             }
-            fs::rename(&temp, path).map_err(|_| "Cannot replace source file")?;
+            if read(&temp)? != self.updated {
+                return Err("Staged edit changed".into());
+            }
+            crate::replace::replace(path, &temp).map_err(|_| "Cannot replace source file")?;
             std::mem::swap(&mut self.original.text, &mut self.updated);
             Ok(())
         })();

@@ -32,5 +32,6 @@ fn main() {
     };
     window::run(file);
 }
+mod replace;
 mod review;
 mod source;

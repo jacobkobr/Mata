@@ -47,6 +47,18 @@ impl Smoke {
             }
             10 if v.mode == 1 => {
                 capture(c[0], "code");
+                click(27);
+                unsafe {
+                    SetWindowPos(c[0], null_mut(), 0, 0, 780, 570, SWP_NOMOVE | SWP_NOZORDER);
+                }
+            }
+            11 if get(c[27]) == "Light" => {
+                capture(c[0], "narrow");
+                set(c[8], "0");
+                click(12);
+            }
+            12 if v.status.contains("65535") => {
+                capture(c[0], "invalid");
                 unsafe { PostQuitMessage(0) }
             }
             _ => return,
