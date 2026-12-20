@@ -87,7 +87,14 @@ impl Request {
                         .as_array()
                         .ok_or("Expected a model list")?
                         .iter()
-                        .flat_map(|m|m["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(m["id"].as_str()))
+                        .flat_map(|m| {
+                            m["aliases"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .chain(m["id"].as_str())
+                        })
                         .filter(|s| {
                             !s.is_empty() && s.len() < 256 && !s.chars().any(char::is_control)
                         })
@@ -129,6 +136,9 @@ fn decode(mut reader: impl BufRead, mut emit: impl FnMut(String) -> bool) -> Res
             return Ok(());
         }
         let obj: Value = serde_json::from_str(data).map_err(|_| "Malformed response")?;
+        if obj["choices"][0]["finish_reason"] == "length" {
+            return Err("Response truncated. Reduce context or split this task.".into());
+        }
         if obj.get("error").is_some() {
             return Err("Model rejected request".into());
         }

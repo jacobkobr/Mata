@@ -32,6 +32,12 @@ tauri="2"
 rfd="0.17"
 ignore="0.4"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem","Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_UI_Controls_Dialogs","Win32_UI_Input_KeyboardAndMouse"] }
+command-group = "5"
+similar = "2"
+tempfile = "3"
+tree-sitter = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-javascript = "0.25"
 
 
 [build-dependencies]
@@ -40,3 +46,6 @@ tauri-build="2"
 [profile.dev]
 debug=0
 
+
+[profile.workbench]
+inherits = 'dev'

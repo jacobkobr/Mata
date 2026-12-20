@@ -1,32 +1,153 @@
 #![forbid(unsafe_code)]
 use crate::db::Result;
-use std::{path::{Path,PathBuf},os::windows::fs::MetadataExt};
-pub struct Project{root:PathBuf,pub paths:Vec<String>,pub name:String}
-fn permitted(path:&Path)->bool{
- path.symlink_metadata().is_ok_and(|m|m.file_attributes()&0x400==0)&&
- path.file_name().and_then(|x|x.to_str()).is_some_and(|x|{
- let x=x.to_lowercase();!x.starts_with('.')&&!matches!(x.as_str(),"target"|"node_modules"|"dist"|"build"|"vendor"|"id_rsa"|"id_ed25519"|"credentials"|"secrets")&&![".key",".pem",".pfx",".p12",".env"].iter().any(|suffix|x.ends_with(suffix))
- })
+use std::{
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+pub struct Project {
+    pub root: PathBuf,
+    pub paths: Vec<String>,
+    pub name: String,
 }
-impl Project{
- pub fn open(root:PathBuf)->Result<Self>{
- if !permitted(&root)||!root.is_dir(){return Err("Select a regular local project directory".into())}
- let name=root.file_name().unwrap_or_default().to_string_lossy().into_owned();
- let mut paths=Vec::new();
- for entry in ignore::WalkBuilder::new(&root).require_git(false).parents(false).git_global(false).follow_links(false).max_depth(Some(30)).filter_entry(|e|permitted(e.path())).build().flatten().take(20000){
- if entry.file_type().is_some_and(|t|t.is_file())&&entry.metadata().is_ok_and(|m|m.len()<=131072)&&let Ok(p)=entry.path().strip_prefix(&root)&&let Some(s)=p.to_str(){paths.push(s.replace('\\',"/"))}
- if paths.len()==2000{break}
- }
- paths.sort();Ok(Self{root,name,paths})
- }
- pub fn read(&self,path:&str)->Result<String>{
- if self.paths.binary_search_by(|s|s.as_str().cmp(path)).is_err(){return Err("Choose a listed file".into())}
- let file=self.root.join(path);
- if !permitted(&self.root)||!file.ancestors().take_while(|p|*p!=self.root).all(permitted){return Err("Path changed. Reopen the folder.".into())}
- crate::source::read(&file)
- }
+fn permitted(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.file_attributes() & 0x400 == 0)
+        && path.file_name().and_then(|x| x.to_str()).is_some_and(|x| {
+            let x = x.to_lowercase();
+            !x.starts_with('.')
+                && !matches!(
+                    x.as_str(),
+                    "target"
+                        | "node_modules"
+                        | "dist"
+                        | "build"
+                        | "vendor"
+                        | "id_rsa"
+                        | "id_ed25519"
+                        | "credentials"
+                        | "secrets"
+                )
+                && ![".key", ".pem", ".pfx", ".p12", ".env"]
+                    .iter()
+                    .any(|suffix| x.ends_with(suffix))
+        })
 }
-#[test]fn explicit_selection_only(){
- let p=Project::open(std::env::current_dir().unwrap()).unwrap();
- assert!(p.read("Cargo.toml").is_ok());for bad in ["../Cargo.toml",".git","target/debug/mata.exe","C:/Windows/win.ini"]{assert!(p.read(bad).is_err())}
+impl Project {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        if !root.is_absolute()
+            || root.to_string_lossy().starts_with('\\')
+            || root.ancestors().any(|p| {
+                p.symlink_metadata()
+                    .map_or(true, |m| m.file_attributes() & 0x400 != 0)
+            })
+            || !permitted(&root)
+            || !root.is_dir()
+        {
+            return Err("Select a regular local project directory".into());
+        }
+        let name = root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut paths = Vec::new();
+        for entry in ignore::WalkBuilder::new(&root)
+            .require_git(false)
+            .parents(false)
+            .git_global(false)
+            .follow_links(false)
+            .max_depth(Some(30))
+            .filter_entry(|e| permitted(e.path()))
+            .build()
+            .flatten()
+            .take(20000)
+        {
+            if entry.file_type().is_some_and(|t| t.is_file())
+                && entry.metadata().is_ok_and(|m| m.len() <= 131072)
+                && let Ok(p) = entry.path().strip_prefix(&root)
+                && let Some(s) = p.to_str()
+            {
+                paths.push(s.replace('\\', "/"))
+            }
+            if paths.len() == 2000 {
+                break;
+            }
+        }
+        paths.sort();
+        Ok(Self { root, name, paths })
+    }
+    pub fn read(&self, path: &str) -> Result<String> {
+        if self
+            .paths
+            .binary_search_by(|s| s.as_str().cmp(path))
+            .is_err()
+        {
+            return Err("Choose a listed file".into());
+        }
+        let file = self.root.join(path);
+        if !permitted(&self.root)
+            || !file
+                .ancestors()
+                .take_while(|p| *p != self.root)
+                .all(permitted)
+        {
+            return Err("Path changed. Reopen the folder.".into());
+        }
+        crate::source::read(&file)
+    }
+}
+#[test]
+fn explicit_selection_only() {
+    let p = Project::open(std::env::current_dir().unwrap()).unwrap();
+    assert!(p.read("Cargo.toml").is_ok());
+    for bad in [
+        "../Cargo.toml",
+        ".git",
+        "target/debug/mata.exe",
+        "C:/Windows/win.ini",
+    ] {
+        assert!(p.read(bad).is_err())
+    }
+}
+impl Project {
+    pub fn search(
+        &self,
+        query: &str,
+        overlay: Option<&crate::review::Batch>,
+    ) -> Result<Vec<mata_shared::Hit>> {
+        let pattern = query.trim().to_lowercase();
+        if pattern.is_empty() || pattern.len() > 200 {
+            return Err("Enter a search term up to 200 bytes".into());
+        }
+        let mut hits = Vec::new();
+        let mut bytes = 0;
+        let new_files = overlay
+            .into_iter()
+            .flat_map(|o| o.files.keys().filter(|path| !self.paths.contains(path)));
+        for path in self.paths.iter().chain(new_files) {
+            let Ok(text) = overlay.map_or_else(|| self.read(path), |o| o.content(self, path))
+            else {
+                continue;
+            };
+            bytes += text.len();
+            if bytes > 8 * 1024 * 1024 {
+                break;
+            }
+            for (i, s) in text.lines().enumerate() {
+                let lower = s.to_lowercase();
+                if let Some(pos) = lower.find(&pattern) {
+                    let start = s.floor_char_boundary(pos.saturating_sub(54).min(s.len()));
+                    hits.push(mata_shared::Hit {
+                        path: path.clone(),
+                        line: i + 1,
+                        text: s[start..].trim().chars().take(170).collect(),
+                    });
+                    if hits.len() == 100 {
+                        return Ok(hits);
+                    }
+                }
+            }
+        }
+        Ok(hits)
+    }
 }

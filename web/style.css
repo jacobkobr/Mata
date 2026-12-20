@@ -130,3 +130,82 @@ nav small{padding:9px}
 @media(max-width:900px){aside{width:202px}kbd{display:none}.timeline,.compose-wrap,.empty .compose-wrap{width:calc(100% - 32px)}.tools .history,.foot small{font-size:0;gap:0}.withfile .chat{display:none}.withfile .editor{width:100%}.modes button{gap:6px}.suggestions button{padding:6px 9px}}
 @media(max-height:620px){.empty .chat{padding-bottom:24px}.mark{width:42px;height:42px}h1{margin:13px 0 20px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.projectbar,.intent{display:flex;align-items:center;gap:6px}
+.projectbar{padding:4px 24px 10px;gap:10px;color:var(--mid);font-size:13px}
+.projectbar button{padding:6px 10px;gap:6px}
+.projectbar svg{width:16px;height:16px}
+.run,.chosen{background:var(--soft);color:var(--accent)}
+.intent{border-radius:12px;padding:3px;gap:1px;background:var(--side);border:1px solid var(--border)}
+.intent button{padding:4px 12px}
+.intent .chosen{background:var(--card);box-shadow:0 1px 4px #181f1519}
+.output{max-height:28vh;display:flex;flex-direction:column;background:var(--card);border-top:1px solid var(--border)}
+.output pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 24px;border-radius:0;font-size:12px}
+.workspace{position:relative}
+.projectbar+.workspace .chat{padding-bottom:0}
+.projectbar+.workspace .intro{display:none}
+.projectbar+.workspace .compose-wrap{padding-bottom:14px}
+.projectbar+.workspace .chat{justify-content:end}
+.projectbar+.workspace .composer{border-radius:16px}
+.projectbar+.workspace .timeline{width:calc(100% - 40px)}
+.withfile .chat{flex:0 0 38%;min-width:355px}
+.prompt details{font-size:12px;color:var(--muted);margin-top:8px}
+summary{cursor:pointer}
+.prompt pre{padding:0;white-space:pre-wrap}
+.search{border-radius:8px}
+.diff{border:1px solid var(--border)}
+@media(max-width:990px){.projectbar+.workspace .editor{min-width:0}.projectbar+.workspace .chat{min-width:315px}.projectbar+.workspace .filebar button{font-size:11px;gap:4px}}
+@media(max-width:900px){.withfile .editor{width:100%}.withfile .chat{display:none}}
+
+.rail{width:248px;border-left:1px solid var(--border);padding:9px 12px;flex:none;min-height:0;overflow:auto;background:var(--paper)}
+.rail small{padding:10px}
+.rail .row{gap:6px;font-size:13px;padding:0 6px}
+.rail .row span:not(.icon){flex:1;text-align:left}
+.rail .row b,.rail .row em{font:12px Mono;color:var(--accent)}
+.rail .row em{color:#c05a45}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);padding-bottom:10px}
+.tabs button{font-size:13px;padding:6px 10px}
+.tabs .selected{background:var(--active)}
+.reviewbtn{width:100%;padding:8px;margin-top:15px}
+.code .workspace{border-top:1px solid var(--border)}
+.code .compose-wrap{width:calc(100% - 36px);max-width:720px}
+.code .chat{min-width:305px}
+.code .foot small{display:none}
+.code .foot{justify-content:center}
+.code .tools .history{font-size:0;gap:0}
+.projectbar+.workspace .chat{justify-content:center;padding-bottom:0}
+.projectbar+.workspace .intro{display:flex}
+.projectbar+.workspace .intro .mark{width:44px;height:44px}
+.projectbar+.workspace h1{font-size:28px}
+.code:not(.empty) .workspace .intro,.withfile .workspace .intro{display:none}
+.withfile .chat{width:38%;max-width:none}
+.withfile .rail{width:205px}
+.withfile .editor{min-width:260px}
+.withfile .compose-wrap{width:calc(100% - 24px)}
+.activity{font-size:12px;color:var(--mid);width:calc(100% - 40px);padding:8px;overflow:auto;max-height:130px;background:var(--side);border-radius:10px}
+.activity button{padding:3px}
+.reviewing [role=dialog]{width:min(840px,95vw);display:flex;flex-direction:column}
+.diff{margin:14px 0 0;min-height:0;overflow:auto;border-radius:10px}
+.diff section>label{font-weight:600;font-size:14px;background:var(--side);margin:0;position:sticky;top:0}
+.diff label{display:flex;gap:8px;align-items:center;margin:0;padding:9px 12px;cursor:pointer}
+.diff input{accent-color:var(--accent)}
+.diff pre{margin:0;border-radius:0;padding:7px 14px;font-size:12.5px}
+.added{background:#32b87922;color:var(--accent)}
+.removed{background:#d94f3b1c;color:#a5392a}
+.dark .removed{color:#ffb6a6}
+.hunk.off pre{opacity:.42}
+@media(max-width:1120px){.withfile .rail{display:none}.code aside{width:202px}.rail{width:210px}}
+@media(max-width:900px){.withfile .editor{display:flex}.withfile .chat{display:none}.code .rail{width:180px}.code .workspace{overflow:auto}.code .chat{min-width:280px}.code .composer{padding:8px}.code .tools .history{display:none}.code .tools .model{max-width:60%}}
+
+.chips{display:flex;flex-wrap:wrap;gap:5px;max-height:180px;overflow:auto}
+.chip{display:flex;background:var(--paper);font-size:12px;border:1px solid var(--border);border-radius:10px;align-items:start;max-width:100%;margin-bottom:6px}
+.chip summary{cursor:pointer;padding:7px 10px;overflow-wrap:anywhere}
+.chip details{min-width:0}
+.chip button{height:30px;padding:4px}
+.chip pre{font-size:12px;max-height:126px;margin:0;overflow:auto}
+.matched{background:#3bbb852e}
+.rail .hit{display:block;max-width:100%;width:100%;text-align:left;height:auto;padding:8px;font-size:12px}
+.hit strong,.hit span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hit span{margin-top:5px;font-family:Mono,monospace;color:var(--muted)}
+.rail .tabs button{padding:6px 8px;font-size:12px}
+.editor pre{white-space:pre-wrap;overflow-wrap:anywhere}

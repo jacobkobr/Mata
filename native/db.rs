@@ -67,18 +67,22 @@ impl Db {
             "0" => {
                 db.sql(include_str!("schema.sql"))?;
             }
-            "1" | "2" | "3" | "4" => (),
+            "1" | "2" | "3" | "4" | "5" => (),
             _ => return Err("Profile needs a newer Mata".into()),
         }
         if matches!(v[0][0].as_str(), "0" | "1") {
             db.sql("BEGIN;CREATE TABLE imports(legacy TEXT PRIMARY KEY,thread INTEGER REFERENCES threads ON DELETE CASCADE);PRAGMA user_version=2;COMMIT")?;
         }
-        if !matches!(v[0][0].as_str(), "3" | "4") {
+        if !matches!(v[0][0].as_str(), "3" | "4" | "5") {
             db.sql("BEGIN;ALTER TABLE turns ADD COLUMN clean INTEGER NOT NULL DEFAULT 0;PRAGMA user_version=3;COMMIT")?;
         }
-        if v[0][0] != "4" {
+        if !matches!(v[0][0].as_str(), "4" | "5") {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN origin INTEGER REFERENCES threads(id) ON DELETE SET NULL;PRAGMA user_version=4;COMMIT")?;
         }
+        if v[0][0] != "5" {
+            db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
+        }
+        db.sql("CREATE TABLE IF NOT EXISTS tasks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE, record TEXT NOT NULL)")?;
         db.sql(
             "PRAGMA foreign_keys=ON; UPDATE turns SET state='Interrupted' WHERE state='Running'",
         )?;
@@ -104,7 +108,12 @@ impl Db {
         }
         Ok(rows)
     }
+    #[cfg(test)]
     pub fn history(&self, mode: i32, query: &str) -> Result<Rows> {
+        self.scoped_history(mode, query, "")
+    }
+    pub fn scoped_history(&self, mode: i32, query: &str, project: &str) -> Result<Rows> {
+        let scope = q(project);
         let filter = if query.trim().is_empty() {
             String::new()
         } else {
@@ -115,7 +124,7 @@ impl Db {
             )
         };
         self.sql(&format!(
-            "SELECT id,title FROM threads WHERE mode={mode}{filter} ORDER BY id DESC LIMIT 200"
+            "SELECT id,title FROM threads WHERE mode={mode} AND project={scope}{filter} ORDER BY id DESC LIMIT 200"
         ))
     }
 }

@@ -90,7 +90,8 @@ fn proposed_fix() -> Result<()> {
                     break;
                 }
             }
-            let proposal = json!({"line":1,"replacement":"fn double(n:i32)->i32 { n*2 }"});
+            let proposal =
+                json!({"ops":[{"op":"replace","path":"lib.rs","old":"n+2","new":"n*2"}]});
             let event = json!({"choices":[{"delta":{"content":proposal.to_string()}}]});
             write!(
                 s,
@@ -100,15 +101,14 @@ fn proposed_fix() -> Result<()> {
         }
     });
     let mut e = Engine::new(Db::open(":memory:")?)?;
-    e.create(1)?;
+    e.mount(dir.clone())?;
     let t = e.view.thread;
     for accept in [false, true] {
-        e.act(Action::Propose(
+        e.act(Action::Edit(
             t,
             port.clone(),
             "fixture".into(),
             "fix double".into(),
-            file.clone(),
         ))?;
         e.open(0, Thread(0))?;
         let started = Instant::now();
@@ -117,10 +117,11 @@ fn proposed_fix() -> Result<()> {
             thread::sleep(Duration::from_millis(10));
             e.poll()?;
         }
-        assert!(!e.view.messages.iter().any(|m|m.prompt.contains("double")));
+        assert!(!e.view.messages.iter().any(|m| m.prompt.contains("double")));
         assert!(e.view.preview.is_none());
         e.open(1, t)?;
-        assert!(e.view.preview.as_ref().unwrap().contains("n*2"));
+        assert!(!e.view.changes.is_empty(), "{:?}", e.view.activity);
+        assert!(e.view.changes[0].parts[0].new.contains("n*2"));
         assert_eq!(fs::read_to_string(&file).unwrap(), original);
         e.act(Action::Decide(t, accept))?;
         if !accept {
@@ -148,7 +149,7 @@ fn proposed_fix() -> Result<()> {
     assert_eq!(e.view.mode, 1);
     assert_eq!(e.view.draft, "approved");
     assert_eq!(e.view.origin, Some(chat));
-    assert!(!e.view.messages.iter().any(|m|m.prompt.contains("private")));
+    assert!(!e.view.messages.iter().any(|m| m.prompt.contains("private")));
     e.act(Action::Back)?;
     assert_eq!(e.view.thread, chat);
     server.join().unwrap();

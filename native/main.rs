@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
+mod agent;
+mod checks;
 mod db;
+mod desktop;
 mod engine;
 mod import;
-mod provider;
-mod desktop;
 mod project;
+mod provider;
 fn main() {
     let path = std::env::var_os("MATA_PROFILE")
         .map(std::path::PathBuf::from)

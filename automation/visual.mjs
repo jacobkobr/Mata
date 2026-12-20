@@ -14,7 +14,7 @@ async function open(){
  page.setDefaultTimeout(12000)
  page.on('pageerror',e=>console.error('app error',e))
  page.on('console',msg=>{if(msg.type()==='error') console.error(msg.text())})
- const proc=spawn(resolve('../target/debug/mata.exe'),['--visual-harness'],{env:{...process.env,MATA_PROFILE:profile},windowsHide:true})
+ const proc=spawn(resolve('../target/workbench/mata.exe'),['--visual-harness'],{env:{...process.env,MATA_PROFILE:profile},windowsHide:true})
  proc.stderr.pipe(process.stderr)
  let connected
  const ready=new Promise(r=>connected=r)

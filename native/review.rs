@@ -1,160 +1,561 @@
+//! A proposal is an overlay on the user's actual bytes, independent of the Git index.
 #![forbid(unsafe_code)]
-use crate::{db::Result, source::read};
+use crate::{db::Result, project::Project, source::read};
+use mata_shared::{DiffFile, DiffPart};
+use serde::{Deserialize, Serialize};
+use similar::{DiffTag, TextDiff};
 use std::{
-    fs::{self, OpenOptions},
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
     io::Write,
-    os::windows::fs::MetadataExt,
-    path::{Path, PathBuf},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
 };
-pub struct FileVersion {
-    path: PathBuf,
-    text: String,
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Batch {
+    pub files: BTreeMap<String, Version>,
 }
-pub struct Change {
-    original: FileVersion,
-    updated: String,
-    pub preview: String,
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Version {
+    base: Option<String>,
+    after: Option<String>,
+    pub parts: Vec<DiffPart>,
 }
-fn check(path: &Path) -> Result<()> {
-    let name = path.to_str().ok_or("Unsupported file name")?;
-    if name.starts_with('\\')
-        || !path.is_absolute()
-        || name.chars().skip(2).any(|c| c == ':')
-        || path
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Operation {
+    Write {
+        path: String,
+        content: String,
+    },
+    Create {
+        path: String,
+        content: String,
+    },
+    Replace {
+        path: String,
+        old: String,
+        new: String,
+    },
+    Delete {
+        path: String,
+    },
+    Move {
+        path: String,
+        to: String,
+    },
+}
+pub fn key(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.len() > 240
+        || path.contains(['\\', ':', '?', '*', '<', '>', '|', '"'])
+        || path.chars().any(char::is_control)
     {
-        return Err("Select a local source file outside hidden folders".into());
+        return Err("Invalid workspace path".into());
     }
-    for item in path.ancestors() {
-        let metadata = fs::symlink_metadata(item).map_err(|_| "Cannot inspect source path")?;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err("Links and junctions are unsupported".into());
+    for p in path.split('/') {
+        let stem = p.split('.').next().unwrap_or_default().to_ascii_lowercase();
+        if p.is_empty()
+            || p.starts_with('.')
+            || p.ends_with([' ', '.'])
+            || matches!(
+                stem.trim(),
+                "con"
+                    | "prn"
+                    | "aux"
+                    | "nul"
+                    | "id_rsa"
+                    | "id_ed25519"
+                    | "credentials"
+                    | "secrets"
+                    | "target"
+                    | "node_modules"
+                    | "dist"
+                    | "build"
+                    | "vendor"
+            )
+            || stem.starts_with("com")
+                && stem.len() == 4
+                && stem.ends_with(|c: char| c.is_numeric())
+            || stem.starts_with("lpt")
+                && stem.len() == 4
+                && stem.ends_with(|c: char| c.is_numeric())
+            || [".env", ".pem", ".key", ".pfx", ".p12"]
+                .iter()
+                .any(|s| p.to_ascii_lowercase().ends_with(s))
+        {
+            return Err(format!("Unsupported path {path}"));
         }
     }
     Ok(())
 }
-impl FileVersion {
-    pub fn open(path: PathBuf) -> Result<Self> {
-        check(&path)?;
-        let text = read(&path)?;
-        Ok(Self { path, text })
-    }
-    pub fn prompt(&self, task: &str) -> String {
-        format!(
-            "{}\n\nFile: {}\n{}\n\nPropose one changed line. Reply only with JSON {{\"line\":1,\"replacement\":\"new line including indentation\"}}. Use a 1-based line number. No commands.",
-            task,
-            self.path.file_name().unwrap_or_default().to_string_lossy(),
-            self.text
-        )
-    }
-    pub fn review(self, response: &str) -> Result<Change> {
-        let obj: serde_json::Value = serde_json::from_str(response.trim())
-            .map_err(|_| "Expected a JSON edit. Nothing was applied.")?;
-        let line = obj["line"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|n| *n > 0)
-            .ok_or("Invalid line")?;
-        let new = obj["replacement"]
-            .as_str()
-            .filter(|s| s.len() <= 400 && !s.chars().any(forbidden))
-            .ok_or("Expected one short replacement line")?;
-        if obj.as_object().is_none_or(|o| o.len() != 2) {
-            return Err("Unexpected fields in edit".into());
-        }
-        let old = self.text.lines().nth(line - 1).ok_or("Line outside file")?;
-        if old == new || old.len() > 400 || old.chars().any(forbidden) {
-            return Err("Unchanged or unsupported line".into());
-        }
-        let start = self
-            .text
-            .split_inclusive('\n')
-            .take(line - 1)
-            .map(str::len)
-            .sum::<usize>();
-        let mut updated = self.text.clone();
-        updated.replace_range(start..start + old.len(), new);
-        let preview = format!(
-            "{}\nLine {}\n\n− {}\n+ {}\n\nTrust this file and apply this change?",
-            self.path.display(),
-            line,
-            old,
-            new
-        );
-        Ok(Change {
-            original: self,
-            updated,
-            preview,
-        })
-    }
-}
-fn forbidden(c: char) -> bool {
-    (c.is_control() && c != '\t') || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-}
-impl Change {
-    pub fn apply(&mut self) -> Result<()> {
-        let path = &self.original.path;
-        check(path)?;
-        let temp = path.with_file_name(format!(".mata-{}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|_| "Cannot stage edit")?;
-        let result = (|| {
-            file.write_all(self.updated.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(|_| "Cannot save staged edit")?;
-            drop(file);
-            check(path)?;
-            if read(path)? != self.original.text {
-                return Err("File changed. Review the latest version.".into());
+// Hold non-delete-shared handles while validating and replacing so a parent
+// cannot be swapped for a junction between the two operations.
+fn guard(root: &Path, name: &str) -> Result<Vec<File>> {
+    key(name)?;
+    let parent = root.join(name);
+    let mut locks = Vec::new();
+    let mut dirs = parent.ancestors().skip(1).collect::<Vec<_>>();
+    dirs.reverse();
+    for dir in dirs {
+        if !dir.starts_with(root) {
+            if dir
+                .symlink_metadata()
+                .map_or(true, |m| m.file_attributes() & 0x400 != 0)
+            {
+                return Err("Unsupported parent path".into());
             }
-            if read(&temp)? != self.updated {
-                return Err("Staged edit changed".into());
-            }
-            crate::replace::replace(path, &temp).map_err(|_| "Cannot replace source file")?;
-            std::mem::swap(&mut self.original.text, &mut self.updated);
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
+            continue;
         }
-        result
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .share_mode(3)
+            .custom_flags(0x02000000 | 0x00200000)
+            .open(dir)
+            .map_err(|e| format!("Parent unavailable for {name} ({:?})", e.raw_os_error()))?;
+        let m = file.metadata().map_err(|_| "Cannot verify path")?;
+        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+            return Err("Junctions and links are not allowed".into());
+        }
+        locks.push(file);
+    }
+    Ok(locks)
+}
+fn snapshot(root: &Path, name: &str) -> Result<Option<String>> {
+    let _locks = guard(root, name)?;
+    let path = root.join(name);
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => read(&path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(format!("Unsupported file {name}")),
     }
 }
+fn syntax(path: &str, source: &str) -> Result<()> {
+    let lang = match path.rsplit('.').next() {
+        Some("py") => tree_sitter_python::LANGUAGE,
+        Some("js" | "mjs" | "cjs" | "jsx") => tree_sitter_javascript::LANGUAGE,
+        _ => return Ok(()),
+    };
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&lang.into())
+        .map_err(|_| "Missing syntax parser")?;
+    let tree = parser.parse(source, None).ok_or("Cannot parse candidate")?;
+    let mut node = tree.root_node();
+    if node.has_error() {
+        while let Some(inner) = node.children(&mut node.walk()).find(|n| n.has_error()) {
+            node = inner
+        }
+        let row = node.start_position().row;
+        let line = source
+            .lines()
+            .nth(row)
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect::<String>();
+        return Err(format!(
+            "Invalid syntax in {path} at line {} near {line:?}. Return a complete, syntactically valid file.",
+            row + 1
+        ));
+    }
+    Ok(())
+}
+fn lines(s: &str) -> Vec<&str> {
+    s.split_inclusive('\n').collect()
+}
+impl Version {
+    fn new(base: Option<String>, after: Option<String>) -> Self {
+        let mut parts = Vec::new();
+        if let (Some(old), Some(new)) = (&base, &after) {
+            let a = lines(old);
+            let b = lines(new);
+            let diff = TextDiff::configure()
+                .timeout(std::time::Duration::from_millis(80))
+                .diff_lines(old, new);
+            for op in diff.ops().iter().filter(|op| op.tag() != DiffTag::Equal) {
+                let r = op.old_range();
+                let s = op.new_range();
+                parts.push(DiffPart {
+                    start: r.start,
+                    end: r.end,
+                    old: a[r].concat(),
+                    new: b[s].concat(),
+                    enabled: true,
+                });
+            }
+        } else {
+            parts.push(DiffPart {
+                start: 0,
+                end: 0,
+                old: base.clone().unwrap_or_default(),
+                new: after.clone().unwrap_or_default(),
+                enabled: true,
+            });
+        }
+        Self { base, after, parts }
+    }
+    fn selected(&self) -> Option<String> {
+        if self.parts.iter().all(|p| p.enabled) {
+            return self.after.clone();
+        }
+        let mut s = self.base.clone()?;
+        let mut a = lines(&s);
+        for p in self.parts.iter().rev().filter(|p| p.enabled) {
+            a.splice(p.start..p.end, [p.new.as_str()]);
+        }
+        s = a.concat();
+        Some(s)
+    }
+}
+impl Batch {
+    pub fn display(&self) -> Vec<DiffFile> {
+        self.files
+            .iter()
+            .map(|(path, v)| DiffFile {
+                path: path.clone(),
+                kind: if v.base.is_none() {
+                    "Create"
+                } else if v.after.is_none() {
+                    "Delete"
+                } else {
+                    "Modify"
+                }
+                .into(),
+                parts: v.parts.clone(),
+            })
+            .collect()
+    }
+    pub fn content(&self, p: &Project, path: &str) -> Result<String> {
+        if let Some(v) = self.files.get(path) {
+            return v.selected().ok_or("File removed in proposal".into());
+        }
+        p.read(path)
+    }
+    pub fn update(&mut self, p: &Project, ops: Vec<Operation>) -> Result<()> {
+        if ops.is_empty() || ops.len() > 64 {
+            return Err("Expected 1–64 operations per batch".into());
+        }
+        let mut next = self.clone();
+        for op in ops {
+            match op {
+                Operation::Create { path, content } => next.put(p, path, Some(content), true)?,
+                Operation::Write { path, content } => next.put(p, path, Some(content), false)?,
+                Operation::Delete { path } => next.put(p, path, None, false)?,
+                Operation::Move { path, to } => {
+                    let s = next.content(p, &path)?;
+                    next.put(p, to, Some(s), true)?;
+                    next.put(p, path, None, false)?
+                }
+                Operation::Replace { path, old, new } => {
+                    let text = next.content(p, &path)?.replace("\r\n", "\n");
+                    let old = old.replace("\r\n", "\n");
+                    if old.is_empty() || text.matches(&old).count() != 1 {
+                        return Err(format!(
+                            "Use a unique matching block in {path} or rewrite the file"
+                        ));
+                    }
+                    next.put(p, path, Some(text.replacen(&old, &new, 1)), false)?
+                }
+            }
+        }
+        if next.files.len() > 100
+            || next
+                .files
+                .values()
+                .map(|v| v.after.as_ref().map_or(0, String::len))
+                .sum::<usize>()
+                > 2_000_000
+        {
+            return Err("Review the current batch before adding more changes".into());
+        }
+        for (path, v) in &next.files {
+            if let Some(s) = &v.after {
+                syntax(path, s)?
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+    fn put(
+        &mut self,
+        p: &Project,
+        path: String,
+        after: Option<String>,
+        create: bool,
+    ) -> Result<()> {
+        key(&path)?;
+        if self
+            .files
+            .keys()
+            .chain(p.paths.iter())
+            .any(|s| s != &path && s.to_lowercase() == path.to_lowercase())
+        {
+            return Err(format!("Case collision at {path}"));
+        }
+        let base = if let Some(v) = self.files.get(&path) {
+            v.base.clone()
+        } else {
+            snapshot(&p.root, &path)?
+        };
+        let exists = self
+            .files
+            .get(&path)
+            .map_or(base.is_some(), |v| v.selected().is_some());
+        if create == exists || base.is_some() && !p.paths.contains(&path) {
+            return Err(format!("Check whether {path} exists and is allowed"));
+        }
+        if let Some(s) = &after
+            && (s.len() > 131072 || s.contains('\0'))
+        {
+            return Err("Expected UTF-8 text of at most 128 KiB".into());
+        }
+        let after = after.map(|s| {
+            let prior = base.as_deref().unwrap_or_default();
+            let mut s = s.replace("\r\n", "\n");
+            if prior.ends_with('\n') && !s.ends_with('\n') && !s.is_empty() {
+                s.push('\n')
+            }
+            if prior.contains("\r\n") {
+                s = s.replace('\n', "\r\n")
+            }
+            if prior.starts_with('\u{feff}') && !s.starts_with('\u{feff}') {
+                s.insert(0, '\u{feff}')
+            }
+            s
+        });
+        if base == after {
+            self.files.remove(&path);
+        } else {
+            self.files.insert(path, Version::new(base, after));
+        }
+        Ok(())
+    }
+    pub fn toggle(&mut self, path: &str, index: Option<usize>, enabled: bool) -> Result<()> {
+        let file = self.files.get_mut(path).ok_or("Proposal expired")?;
+        if let Some(i) = index {
+            file.parts.get_mut(i).ok_or("Hunk expired")?.enabled = enabled
+        } else {
+            for part in &mut file.parts {
+                part.enabled = enabled
+            }
+        }
+        Ok(())
+    }
+    pub fn validate(&self, root: &Path) -> Result<()> {
+        for (name, v) in &self.files {
+            if let Some(text) = v.selected()
+                && v.parts.iter().any(|p| p.enabled)
+                && v.parts.iter().any(|p| !p.enabled)
+            {
+                syntax(name, &text)?
+            }
+            if v.parts.iter().any(|p| p.enabled) && snapshot(root, name)? != v.base {
+                return Err(format!(
+                    "Conflict in {name}. Restore the recorded version or exclude this file before applying."
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn apply(&self, root: &Path) -> Result<Self> {
+        self.validate(root)?;
+        let mut undo = Self::default();
+        for (name, v) in &self.files {
+            let after = v.selected();
+            if after == v.base {
+                continue;
+            }
+            if let Err(e) = write_version(root, name, &v.base, &after) {
+                for (file, rev) in undo.files.iter().rev() {
+                    if write_version(root, file, &rev.base, &rev.after).is_err() {
+                        return Err(format!(
+                            "{e}. Rollback incomplete. Check {file} before continuing."
+                        ));
+                    }
+                }
+                return Err(e);
+            }
+            undo.files
+                .insert(name.clone(), Version::new(after, v.base.clone()));
+        }
+        Ok(undo)
+    }
+    pub fn isolate(&self, p: &Project) -> Result<tempfile::TempDir> {
+        self.validate(&p.root)?;
+        let temp = tempfile::Builder::new()
+            .prefix("mata-proposal-")
+            .tempdir()
+            .map_err(|_| "Cannot create a proposal workspace")?;
+        let mut total = 0;
+        for name in p
+            .paths
+            .iter()
+            .chain(self.files.keys().filter(|n| !p.paths.contains(n)))
+        {
+            key(name)?;
+            let text = match self.files.get(name) {
+                Some(v) => v.selected(),
+                None => Some(p.read(name)?),
+            };
+            if let Some(text) = text {
+                total += text.len();
+                if total > 32 * 1024 * 1024 {
+                    return Err("Proposal test copy exceeds 32 MiB".into());
+                }
+                let dest = temp.path().join(name);
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent).map_err(|_| "Cannot prepare test copy")?;
+                }
+                fs::write(dest, text).map_err(|_| "Cannot copy test inputs")?;
+            }
+        }
+        Ok(temp)
+    }
+}
+fn write_version(
+    root: &Path,
+    name: &str,
+    expected: &Option<String>,
+    value: &Option<String>,
+) -> Result<()> {
+    let _locks = guard(root, name)?;
+    let path = root.join(name);
+    if snapshot(root, name)? != *expected {
+        return Err(format!("Conflict in {name}"));
+    }
+    let Some(text) = value else {
+        return fs::remove_file(path).map_err(|_| format!("Cannot delete {name}"));
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing parent")?)
+        .map_err(|_| "Cannot stage replacement")?;
+    temp.write_all(text.as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|_| "Cannot flush staged version")?;
+    let staged = temp.into_temp_path();
+    if snapshot(root, name)? != *expected {
+        return Err(format!("Conflict in {name}"));
+    }
+    if expected.is_none() {
+        staged
+            .persist_noclobber(&path)
+            .map_err(|_| format!("Cannot create {name}"))?
+    } else {
+        crate::replace::replace(&path, &staged).map_err(|_| format!("Cannot replace {name}"))?
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn review_conflict_undo() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("mata-review-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("main.rs");
-        let other = dir.join("dirty");
-        fs::write(&other, "unchanged").unwrap();
-        fs::write(&path, "a\r\nb\r\n").unwrap();
-        let file = || FileVersion::open(path.clone());
-        for bad in [
-            r#"{"line":0,"replacement":"x"}"#,
-            r#"{"line":2,"replacement":"x","path":"dirty"}"#,
-            r#"{"line":2,"replacement":"x\ny"}"#,
-        ] {
-            assert!(file()?.review(bad).is_err());
-        }
-        let mut patch = file()?.review(r#"{"line":2,"replacement":"c"}"#)?;
-        patch.apply()?;
-        assert_eq!(read(&path)?, "a\r\nc\r\n");
-        patch.apply()?;
-        assert_eq!(read(&path)?, "a\r\nb\r\n");
-        fs::write(&path, "new").unwrap();
-        assert!(patch.apply().is_err());
-        assert_eq!(read(&path)?, "new");
-        assert_eq!(read(&other)?, "unchanged");
-        fs::remove_file(path).unwrap();
-        fs::remove_file(other).unwrap();
-        fs::remove_dir(dir).unwrap();
+    fn reject_partial_and_stale_writes_and_reverse() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("change-review-")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let file = root.join("a.txt");
+        let old = "\u{feff}one\r\nstays\r\ntwo\r\n";
+        fs::write(&file, old).unwrap();
+        let moved = root.join("b.txt");
+        fs::write(&moved, "move me").unwrap();
+        let p = Project::open(root.to_owned())?;
+        let mut batch = Batch::default();
+        batch.update(
+            &p,
+            vec![
+                Operation::Write {
+                    path: "a.txt".into(),
+                    content: "first\nstays\nsecond\n".into(),
+                },
+                Operation::Move {
+                    path: "b.txt".into(),
+                    to: "c.txt".into(),
+                },
+                Operation::Create {
+                    path: "d.txt".into(),
+                    content: "hello\n".into(),
+                },
+            ],
+        )?;
+        batch.toggle("a.txt", Some(0), false)?;
+        let copy = batch.isolate(&p)?;
+        let expected = "\u{feff}one\r\nstays\r\nsecond\r\n";
+        assert_eq!(read(&copy.path().join("a.txt"))?, expected);
+        assert_eq!(read(&file)?, old);
+        fs::write(&moved, "outside").unwrap();
+        assert!(batch.apply(root).is_err());
+        assert_eq!(read(&file)?, old);
+        fs::write(&moved, "move me").unwrap();
+        let undo = batch.apply(root)?;
+        assert_eq!(read(&file)?, expected);
+        assert!(!moved.exists());
+        assert_eq!(read(&root.join("c.txt"))?, "move me");
+        fs::write(&file, "external").unwrap();
+        assert!(undo.apply(root).is_err());
+        fs::write(&file, expected).unwrap();
+        undo.apply(root)?;
+        assert_eq!(read(&file)?, old);
+        assert_eq!(read(&moved)?, "move me");
+        assert!(!root.join("d.txt").exists());
+        assert!(!root.join("c.txt").exists());
         Ok(())
+    }
+    #[test]
+    fn reject_collisions_and_escapes() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("change-review-")
+            .tempdir()
+            .unwrap();
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let p = Project::open(dir.path().to_owned())?;
+        for bad in [
+            "A.txt",
+            "a.txt",
+            "../a",
+            ".git/config",
+            "C:/a",
+            "nul.txt",
+            "c/../a",
+            "link:stream",
+            "nested./a",
+            "node_modules/one",
+            "\\\\host\\path",
+        ] {
+            let mut b = Batch::default();
+            assert!(
+                b.update(
+                    &p,
+                    vec![
+                        Operation::Create {
+                            path: "b".into(),
+                            content: "new".into()
+                        },
+                        Operation::Create {
+                            path: bad.into(),
+                            content: "test".into()
+                        }
+                    ]
+                )
+                .is_err(),
+                "{bad}"
+            );
+            assert!(b.files.is_empty());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn parsing_is_local() {
+    for (file, bad, good) in [
+        ("main.js", "const x = ", "const x = 42"),
+        ("test.py", "assert x == '", "assert x == 'ok'"),
+    ] {
+        assert!(syntax(file, bad).is_err());
+        assert!(syntax(file, good).is_ok());
     }
 }
