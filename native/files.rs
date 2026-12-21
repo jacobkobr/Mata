@@ -179,7 +179,9 @@ pub fn execute(p: &Project, op: &Op) -> Result<Vec<(String, String)>> {
                 .map(|path| (path, String::new()))
                 .collect())
         }
-        Op::Context(_) => Err("Use the context preview.".into()),
+        Op::Transfer(..) | Op::AttachMany(_) | Op::Context(_) => {
+            Err("Use the context preview.".into())
+        }
     }
 }
 fn roots(names: &[String]) -> Vec<String> {
@@ -228,5 +230,98 @@ fn create_move_copy_and_collisions() -> Result<()> {
     );
     assert!(folder(&Project::open(root.into())?, "../").is_err());
     assert_eq!(roots(&["a/b".into(), "a".into(), "a".into()]), ["a"]);
+    Ok(())
+}
+
+pub fn combined_context(p: &Project, names: &[String]) -> Result<String> {
+    let mut text = Vec::new();
+    let mut size = 0;
+    let mut count = 0;
+    for path in roots(names) {
+        let data = context(p, &path)?;
+        count += if p.folders.contains(&path) {
+            data.matches("\n--- ").count()
+        } else {
+            1
+        };
+        size += data.len() + 2;
+        if count > 30 || size > 131072 {
+            return Err("Select at most 30 text files totaling 128 KiB.".into());
+        }
+        text.push(data)
+    }
+    Ok(text.join("\n\n"))
+}
+pub fn transfer(
+    p: &Project,
+    names: &[String],
+    dir: &str,
+    cut: bool,
+    warn: &mut String,
+) -> Result<Vec<(String, String)>> {
+    folder(p, dir)?;
+    let mut targets = std::collections::BTreeSet::new();
+    let mut plan = vec![];
+    for name in roots(names) {
+        item(p, &name)?;
+        let target = child(dir, name.rsplit('/').next().ok_or("Missing file name.")?);
+        key(&target)?;
+        if target
+            .to_lowercase()
+            .starts_with(&format!("{}/", name.to_lowercase()))
+        {
+            return Err("A folder cannot be moved or copied inside itself.".into());
+        }
+        if !targets.insert(target.to_lowercase())
+            || p.root.join(&target).try_exists().map_err(error)?
+        {
+            return Err(format!(
+                "{target} already exists. Rename or choose another destination."
+            ));
+        }
+        plan.push(if cut {
+            Op::Move(name, target)
+        } else {
+            Op::Copy(name, target)
+        });
+    }
+    let mut done = vec![];
+    for op in plan {
+        match execute(p, &op) {
+            Ok(changes) => done.extend(changes),
+            Err(e) if done.is_empty() => return Err(e),
+            Err(e) => {
+                *warn = format!(
+                    "Completed {} items before stopping. Check the destination. {e}",
+                    done.len()
+                );
+                break;
+            }
+        }
+    }
+    Ok(done)
+}
+#[test]
+fn transfer_checks_collisions_and_nested_selection() -> Result<()> {
+    let tmp = tempfile::Builder::new().prefix("tree-").tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("dst")).unwrap();
+    for item in ["src/a.txt", "b.txt", "dst/b.txt"] {
+        fs::write(root.join(item), item).unwrap()
+    }
+    let p = Project::open(root.into())?;
+    let names = ["src".into(), "src/a.txt".into(), "b.txt".into()];
+    let mut warning = String::new();
+    assert!(transfer(&p, &names, "dst", true, &mut warning).is_err());
+    assert!(root.join("src/a.txt").exists());
+    assert_eq!(
+        transfer(&p, &names[..2], "dst", true, &mut warning)?.len(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dst/src/a.txt")).unwrap(),
+        "src/a.txt"
+    );
     Ok(())
 }

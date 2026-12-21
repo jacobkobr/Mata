@@ -7,8 +7,9 @@ import assert from 'node:assert/strict'
 import {setTimeout as wait} from 'node:timers/promises'
 process.chdir(fileURLToPath(new URL('.',import.meta.url)))
 await mkdir('results',{recursive:true})
-const profile=await mkdtemp(resolve('../target/desktop-'))
-const exe=resolve('../target/'+(process.argv.includes('--release')?'release':'workbench')+'/mata.exe')
+const demo=process.argv.includes('--demo')
+const profile=await mkdtemp(resolve(demo?'../target/demo-':'../target/desktop-'))
+const exe=resolve('../target/'+(demo||process.argv.includes('--release')?'release':'workbench')+'/mata.exe')
 const gitTest=process.argv.includes('--git')
 const service=process.argv.includes('--agent-service')
 if(service){
@@ -18,7 +19,7 @@ if(service){
 }
 const measuring=process.argv.includes('--measure')
 const workspaceTest=process.argv.includes('--workspace')
-const coding=workspaceTest||process.argv.includes('--code')||gitTest||measuring
+const coding=demo||workspaceTest||process.argv.includes('--code')||gitTest||measuring
 const root=resolve(profile,'pigment')
 const line='pub fn double(n: i32) -> i32 { n + 2 }'
 const fixed='pub fn double(n: i32) -> i32 { n * 2 }'
@@ -31,11 +32,21 @@ if(coding){
  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:root,windowsHide:true})
  run('cargo','generate-lockfile','--offline')
  run('git','init','-q')
+ run('git','config','core.autocrlf','false')
  await writeFile(resolve(root,'notes.txt'),'initial')
  run('git','add','Cargo.toml','Cargo.lock','notes.txt','src/lib.rs')
  run('git','-c','user.name=Mata Fixture','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','Fixture')
  await writeFile(resolve(root,'notes.txt'),'dirty')
  await writeFile(resolve(root,'untracked.txt'),'untouched')
+}
+const desktopEnv={...process.env,MATA_PROFILE:profile,...(coding?{MATA_PROJECT:root}:{}),WEBVIEW2_USER_DATA_FOLDER:resolve(profile,'webview')}
+if(demo){
+ // Run the same failing project manually, with no browser driver or test actions.
+ console.log('Disposable project',root)
+ console.log('Run tests, then ask Agent to fix doubles_three in src/lib.rs.')
+ const child=spawn(exe,[],{env:desktopEnv,stdio:'inherit'})
+ const exit=await new Promise((done,fail)=>{child.once('error',fail);child.once('exit',done)})
+ process.exit(exit??1)
 }
 const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,encoding:'utf8'}).trim()
 const bare=resolve(profile,'origin.git')
@@ -55,7 +66,7 @@ if(gitTest){
  git('init','--bare','-q',bare)
  git('remote','add','origin',bare)
 }
-const driver=spawn('tauri-driver',['--native-driver',resolve('../target/driver/msedgedriver.exe'),'--port','4456','--native-port','9526'],{windowsHide:true,env:{...process.env,MATA_PROFILE:profile,...(coding?{MATA_PROJECT:root}:{}),WEBVIEW2_USER_DATA_FOLDER:resolve(profile,'webview')},stdio:'inherit'})
+const driver=spawn('tauri-driver',['--native-driver',resolve('../target/driver/msedgedriver.exe'),'--port','4456','--native-port','9526'],{windowsHide:true,env:desktopEnv,stdio:'inherit'})
 let app
 async function capture(name){
  await wait(250)
@@ -74,13 +85,25 @@ try{
  await wait(1200)
  await open()
  if(measuring){
- const readHost=()=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command',"$p=Get-Process mata | Where-Object {$_.Path -eq '"+exe+"'} | Sort-Object StartTime -Descending | Select-Object -First 1; @($p.CPU,$p.WorkingSet64)|ConvertTo-Json -Compress"],{windowsHide:true,encoding:'utf8'}))
+ const readHost=()=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command',`
+ $hostApp=Get-Process mata | Where-Object {$_.Path -eq $env:MATA_MEASURE_EXE} | Sort-Object StartTime -Descending | Select-Object -First 1
+ if(!$hostApp){throw 'No Mata host found'}
+ $children=Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'"
+ $ids=@($hostApp.Id)
+ do {
+   $next=@($children | Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids} | ForEach-Object {$_.ProcessId})
+   $ids+=$next
+ } while($next.Count)
+ $sample=Get-Process -Id $ids -ErrorAction SilentlyContinue
+ $hostApp.Refresh()
+ @{cpu=$hostApp.CPU;hostMiB=$hostApp.WorkingSet64/1MB;processes=$sample.Count;sumMiB=($sample|Measure-Object WorkingSet64 -Sum).Sum/1MB;sumCPU=($sample|Measure-Object CPU -Sum).Sum}|ConvertTo-Json -Compress
+ `],{env:{...process.env,MATA_MEASURE_EXE:exe},windowsHide:true,encoding:'utf8'}))
  const startup=await app.execute(()=>performance.now())
  await wait(2300)
  const a=readHost(),start=performance.now()
  await wait(5000)
  const b=readHost(),wall=(performance.now()-start)/1000
- console.log(JSON.stringify({profile,startup,idleCPUCorePercent:100*(b[0]-a[0])/wall,hostMiB:b[1]/1048576,wall}))
+ console.log(JSON.stringify({profile,startup,idleCPUCorePercent:100*(b.cpu-a.cpu)/wall,treeCPUCorePercent:100*(b.sumCPU-a.sumCPU)/wall,idle:b,wall}))
  await app.$('.terminal-open').click()
  await app.$('.start-pty').click()
  await app.$('.xterm').waitForDisplayed()
@@ -88,12 +111,23 @@ try{
  await app.$('.xterm').click()
  await app.keys('1..250 | ForEach-Object { Write-Output $_; Start-Sleep -Milliseconds 25 }')
  await app.keys('Enter')
- await app.$('#draft').setValue('Write a detailed numbered list of 150 colors and describe each one.')
+ await app.$('#draft').setValue('Explain the failing Rust test doubles_three in this project. Show the arithmetic for 30 different inputs in a Markdown table. Then write a detailed Rust test plan.')
  await app.$('.submit').click()
  await app.$('[title="Stop"]').waitForExist()
- const gaps=await app.executeAsync(done=>{let times=[],t=performance.now();function tick(now){times.push(now-t);t=now;if(times.length>=120||times.reduce((a,b)=>a+b)>4000)done(times);else requestAnimationFrame(tick)}requestAnimationFrame(tick)})
+ const {gaps,busy}=await app.executeAsync(done=>{
+   const gaps=[]
+   const start=performance.now()
+   let t=start,busy=0
+   function tick(now){
+     gaps.push(now-t);t=now
+     if(document.querySelector('[title="Stop"]'))busy++
+     if(now-start>=3000)done({gaps,busy})
+     else requestAnimationFrame(tick)
+   }
+   requestAnimationFrame(tick)
+ })
  const sorted=gaps.slice(1).sort((x,y)=>x-y)
- console.log('frame sample',sorted.length,'p95',sorted[Math.floor(sorted.length*.95)],'max',sorted.at(-1),'host MiB',readHost()[1]/1048576)
+ console.log('frame sample',sorted.length,'p95',sorted[Math.floor(sorted.length*.95)],'max',sorted.at(-1),'busy frames',busy,'active',readHost())
  await capture('measure')
  if(await app.$('[title="Stop"]').isExisting())await app.$('[title="Stop"]').click()
  await app.$('[title="End terminal"]').click()
@@ -226,7 +260,7 @@ try{
    await app.$(selector).click({button:'right'})
    await waitFor('.context')
    if(label==='New Folder')await capture('context')
-   await app.$('.context').$('button='+label).click()
+   await app.$('.context>div:not([hidden])').$('button='+label).click()
  }
  const enter=async text=>{
    await waitFor('#new-name')
@@ -270,6 +304,30 @@ try{
  await app.waitUntil(async()=>!await app.$(treeItem('Demo Project/code copy.rs')).isExisting())
  await assert.rejects(readFile(resolve(dir,'code copy.rs'),'utf8'))
  await capture('explorer')
+ await ctx(folder,'Find in Folder')
+ await waitFor('.scope')
+ assert.match(await app.$('.scope').getText(),/Demo Project/)
+ await click('[title="Regular expression"]')
+ await app.$('#grep').setValue('(')
+ await click('.search-go')
+ await app.waitUntil(async()=> (await app.$('.search-summary').getText()).includes('invalid'))
+ await click('.filters summary')
+ await app.$('#include').setValue('*.rs')
+ await app.$('#grep').setValue('un[a-z]+')
+ await click('[title="Whole word"]')
+ await click('[title="Match case"]')
+ await click('.search-go')
+ await waitFor('.hit')
+ assert.equal((await app.$$('.hit')).length,1)
+ assert.match(await app.$('.hit').getText(),/unsaved/)
+ await capture('scope-search')
+ await click('[title="Attach match excerpt"]')
+ await waitFor('.chip summary')
+ await click('.chip summary')
+ assert.match(await app.$('.chip pre').getText(),/unsaved/)
+ assert.equal(await app.$('#draft').getValue(),'')
+ await click('[title="Remove attachment"]')
+ await click('.explorer-open')
  await ctx(treeItem('notes.txt'),'Open to Side')
  await waitFor('#cm-side .cm-content')
  const typeIn=async (pane,value)=>{
@@ -302,6 +360,20 @@ try{
  await probe(resolve(dir,'src/code.rs'),'primary')
  await app.$('.save-all').waitForDisplayed({reverse:true})
  await click('[title="Return to one pane"]')
+ await click(treeItem('notes.txt'))
+ await app.action('key').down('\uE009').perform(true)
+ await click(treeItem('untracked.txt'))
+ await app.action('key').up('\uE009').perform()
+ await app.waitUntil(async()=> (await app.$$('.tree-row[aria-selected=true]')).length===2)
+ await capture('multiple')
+ await ctx(treeItem('notes.txt'),'Copy')
+ await ctx(folder,'Paste')
+ await probe(resolve(dir,'untracked.txt'),'untouched')
+ await probe(resolve(dir,'notes.txt'),'kept')
+ await app.$(treeItem('Demo Project/untracked.txt')).dragAndDrop(await app.$(treeItem('Demo Project/src')),{duration:700})
+ await probe(resolve(dir,'src/untracked.txt'),'untouched')
+ await assert.rejects(readFile(resolve(dir,'untracked.txt'),'utf8'))
+ await capture('drop')
  const start=async n=>{
    await waitFor('.start-pty')
    await app.$('#profile').selectByVisibleText('Windows PowerShell')
@@ -503,6 +575,22 @@ try{
  await approve(true,'Failed')
  await click('[title="Close output"]')
  await app.$('.intent').selectByAttribute('value','Edit')
+ if(service){
+   const activeService=()=>execFileSync('powershell.exe',['-NoProfile','-Command',"$p=Get-Process opencode -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:MATA_OPENCODE}; @($p.Id) | ConvertTo-Json -Compress"],{windowsHide:true,encoding:'utf8'}).trim()
+   const initialService=activeService()
+   await app.$('#draft').setValue('Read src/lib.rs. Explain how to test this file in a detailed checklist, then propose a documentation comment.')
+   await click('.submit')
+   await waitFor('footer .primary')
+   await click('footer .primary')
+   await waitFor('[title="Stop"]')
+   await app.waitUntil(()=>activeService()!==initialService,{timeout:15000})
+   await click('[title="Stop"]')
+   await waitFor('[title="Send"]')
+   await app.waitUntil(()=>activeService()===initialService,{timeout:15000})
+   assert.equal(await readFile(source,'utf8'),line+tail)
+   assert.equal(await app.$('.diff').isExisting(),false)
+   await capture('service-stopped')
+ }
  await app.$('#draft').setValue(service ? 'Read src/lib.rs with read. Use edit to replace n + 2 with n * 2 in src/lib.rs and keep everything else intact. Do not run tests or commands. /no_think' : 'Replace line 1 with exactly this Rust code to fix doubles_three: '+fixed)
  await click('.submit')
  await waitFor('footer .primary')
@@ -615,8 +703,8 @@ try{
  const draft=await app.$('#draft').getValue()
  assert.match(draft,/Check src\/lib.rs:4/)
  assert.doesNotMatch(draft,/Review src\/lib.rs:1/)
- await click('article:first-child .fork-answer')
- await app.waitUntil(async()=> (await app.$$('article')).length===1)
+ await click('article .fork-answer')
+ await app.waitUntil(async()=> (await app.$$('article')).length===(service?2:1))
  await click('.sessions-open')
  await click('nav .row:last-child')
  await waitFor('.checklist')

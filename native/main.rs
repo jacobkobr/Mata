@@ -13,6 +13,7 @@ mod library;
 mod opencode;
 mod project;
 mod provider;
+mod search;
 fn main() {
     let path = std::env::var_os("MATA_PROFILE")
         .map(std::path::PathBuf::from)

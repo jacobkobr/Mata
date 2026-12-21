@@ -37,7 +37,7 @@ fn translate(cmd: Command) -> Action {
         Mark(t, p, a) => Action::Mark(t, p, a),
         ArchiveView(b) => Action::ArchiveView(b),
         Fork(t, id) => Action::Fork(t, id),
-        Find(s) => Action::Find(s),
+        Find(e, s) => Action::Find(e, s),
         Jump(s, n) => Action::Jump(s, n),
         Open(m, t) => Action::Open(m, t),
         New(m) => Action::New(m),

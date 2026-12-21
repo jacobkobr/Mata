@@ -42,7 +42,7 @@ pub enum Command {
     Resume(Thread),
     ArchiveView(bool),
     Mark(Thread, bool, bool),
-    Find(String),
+    Find(u32, Option<SearchSpec>),
     Jump(String, usize),
     Open(i32, Thread),
     New(i32),
@@ -76,6 +76,7 @@ pub struct View {
     pub epoch: u32,
     pub root: String,
     pub folders: Vec<String>,
+    pub fs_warning: String,
     pub fs_result: Option<Result<Vec<(String, String)>, String>>,
     pub shells: Vec<String>,
     pub terminals: Vec<ShellTab>,
@@ -88,6 +89,10 @@ pub struct View {
     pub generation: Generation,
     pub git_result: Option<String>,
     pub repo: Option<Repository>,
+    pub service_agent: bool,
+    pub searching: bool,
+    pub search_result: String,
+    pub search_spec: SearchSpec,
     pub matches: Vec<Hit>,
     pub line: Option<usize>,
     pub approval: Option<(u64, String)>,
@@ -139,6 +144,16 @@ pub struct DiffFile {
     pub parts: Vec<DiffPart>,
 }
 
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct SearchSpec {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub word: bool,
+    pub regex: bool,
+    pub include: String,
+    pub exclude: String,
+    pub folder: String,
+}
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Hit {
     pub path: String,
@@ -330,6 +345,8 @@ pub enum FileAction {
     Create(String, bool),
     Move(String, String),
     Copy(String, String),
+    Transfer(Vec<String>, String, bool),
+    AttachMany(Vec<String>),
     Trash(Vec<String>),
     Context(String),
 }

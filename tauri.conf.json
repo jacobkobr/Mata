@@ -12,6 +12,7 @@
     "windows": [
       {
         "title": "Mata",
+        "dragDropEnabled": false,
         "width": 1220,
         "height": 810,
         "minWidth": 650,

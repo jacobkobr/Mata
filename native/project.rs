@@ -131,27 +131,45 @@ impl Project {
         query: &str,
         overlay: Option<&crate::review::Batch>,
     ) -> Result<Vec<mata_shared::Hit>> {
-        let pattern = query.trim().to_lowercase();
-        if pattern.is_empty() || pattern.len() > 200 {
-            return Err("Enter a search term up to 200 bytes".into());
-        }
+        let spec = mata_shared::SearchSpec {
+            query: query.trim().into(),
+            ..Default::default()
+        };
+        self.find(&spec, overlay, &Default::default()).map(|v| v.0)
+    }
+    pub fn find(
+        &self,
+        spec: &mata_shared::SearchSpec,
+        overlay: Option<&crate::review::Batch>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(Vec<mata_shared::Hit>, String)> {
+        let filter = crate::search::Filter::new(spec)?;
         let mut hits = Vec::new();
         let mut bytes = 0;
         let new_files = overlay
             .into_iter()
             .flat_map(|o| o.files.keys().filter(|path| !self.paths.contains(path)));
         for path in self.paths.iter().chain(new_files) {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Search cancelled.".into());
+            }
+            if !filter.accepts(path) {
+                continue;
+            }
             let Ok(text) = overlay.map_or_else(|| self.read(path), |o| o.content(self, path))
             else {
                 continue;
             };
             bytes += text.len();
             if bytes > 8 * 1024 * 1024 {
-                break;
+                return Ok((
+                    hits,
+                    "Reached the 8 MiB search limit. Narrow the file filter.".into(),
+                ));
             }
             for (i, s) in text.lines().enumerate() {
-                let lower = s.to_lowercase();
-                if let Some(pos) = lower.find(&pattern) {
+                if let Some(m) = filter.pattern.find(s) {
+                    let pos = m.start();
                     let start = s.floor_char_boundary(pos.saturating_sub(54).min(s.len()));
                     hits.push(mata_shared::Hit {
                         path: path.clone(),
@@ -159,11 +177,16 @@ impl Project {
                         text: s[start..].trim().chars().take(170).collect(),
                     });
                     if hits.len() == 100 {
-                        return Ok(hits);
+                        return Ok((hits, "Showing the first 100 matching lines.".into()));
                     }
                 }
             }
         }
-        Ok(hits)
+        let message = match hits.len() {
+            0 => "No matching lines".into(),
+            1 => "1 matching line".into(),
+            n => format!("{n} matching lines"),
+        };
+        Ok((hits, message))
     }
 }

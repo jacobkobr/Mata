@@ -48,10 +48,14 @@ pub(super) struct Workspace {
     pub split: RwSignal<bool>,
     pub zoom: RwSignal<bool>,
     pub selected: RwSignal<String>,
+    pub folder: RwSignal<String>,
     pub expanded: RwSignal<Vec<String>>,
     pub menu: RwSignal<Option<(i32, i32)>>,
     pub naming: RwSignal<Option<(&'static str, String)>>,
-    pub clipboard: RwSignal<Option<(String, bool)>>,
+    pub clipboard: RwSignal<Option<(Vec<String>, bool)>>,
+    pub selection: RwSignal<Vec<String>>,
+    pub dragging: RwSignal<Vec<String>>,
+    pub drop_dir: RwSignal<Option<String>>,
     pub fs_error: RwSignal<String>,
     pub only_agent: RwSignal<bool>,
     pub console: RwSignal<bool>,
@@ -74,10 +78,14 @@ impl Workspace {
             split: RwSignal::new(false),
             zoom: RwSignal::new(false),
             selected: RwSignal::new(String::new()),
+            folder: RwSignal::new(String::new()),
             expanded: RwSignal::new(vec![]),
             menu: RwSignal::new(None),
             naming: RwSignal::new(None),
             clipboard: RwSignal::new(None),
+            selection: RwSignal::new(vec![]),
+            dragging: RwSignal::new(vec![]),
+            drop_dir: RwSignal::new(None),
             fs_error: RwSignal::new(String::new()),
             only_agent: RwSignal::new(false),
             console: RwSignal::new(false),
@@ -134,10 +142,14 @@ impl Workspace {
         });
         if reset {
             self.selected.set(String::new());
+            self.folder.set(String::new());
             self.expanded.set(vec![]);
             self.menu.set(None);
             self.naming.set(None);
             self.clipboard.set(None);
+            self.selection.set(vec![]);
+            self.dragging.set(vec![]);
+            self.drop_dir.set(None);
             self.fs_error.set(String::new());
             self.only_agent.set(false);
             self.other.set(0);
@@ -151,7 +163,8 @@ impl Workspace {
         if let Some(result) = s.fs_result.take() {
             match result {
                 Ok(paths) => {
-                    self.fs_error.set(String::new());
+                    self.fs_error.set(std::mem::take(&mut s.fs_warning));
+                    self.selection.set(vec![]);
                     self.naming.set(None);
                     for (from, to) in paths {
                         if !from.is_empty() {

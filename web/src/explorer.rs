@@ -102,6 +102,7 @@ fn input(u: Ui, dir: &str) -> impl IntoView + use<> {
 }
 fn open(u: Ui, path: &str, is_dir: bool) {
     let w = u.space;
+    w.selection.set(vec![]);
     w.selected.set(path.into());
     w.menu.set(None);
     if is_dir {
@@ -117,12 +118,101 @@ fn open(u: Ui, path: &str, is_dir: bool) {
         send(Cmd::Read(path.into()))
     }
 }
+fn visible(u: Ui) -> Vec<(String, bool)> {
+    let w = u.space;
+    let q = u.file_filter.get().to_lowercase();
+    let expanded = w.expanded.get();
+    u.state.with(|s| {
+        let mut rows = s
+            .folders
+            .iter()
+            .map(|p| (p, true))
+            .chain(s.files.iter().map(|p| (p, false)))
+            .filter(|(p, _)| {
+                if !q.is_empty() {
+                    return p.to_lowercase().contains(&q);
+                }
+                let mut path = p.as_str();
+                while let Some((ancestor, _)) = path.rsplit_once('/') {
+                    if !expanded.iter().any(|p| p == ancestor) {
+                        return false;
+                    }
+                    path = ancestor;
+                }
+                true
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|(p, dir)| {
+            let mut fields = p.split('/').map(|f| (false, f)).collect::<Vec<_>>();
+            if let Some(last) = fields.last_mut() {
+                last.0 = !*dir
+            }
+            fields
+        });
+        rows.into_iter().map(|(p, d)| (p.clone(), d)).collect()
+    })
+}
+fn selected(u: Ui, path: &str) -> Vec<String> {
+    let list = u.space.selection.get_untracked();
+    if list.iter().any(|item| item == path) {
+        list
+    } else {
+        vec![path.to_string()]
+    }
+}
+fn pick(u: Ui, path: &str, range: bool) {
+    let w = u.space;
+    if range {
+        let items = visible(u);
+        let anchor = w.selected.get_untracked();
+        if let (Some(a), Some(b)) = (
+            items.iter().position(|p| p.0 == anchor),
+            items.iter().position(|p| p.0 == path),
+        ) {
+            w.selection.set(
+                items[a.min(b)..=a.max(b)]
+                    .iter()
+                    .map(|p| p.0.clone())
+                    .collect(),
+            );
+            return;
+        }
+    }
+    let mut files = w.selection.get_untracked();
+    let anchor = w.selected.get_untracked();
+    if files.is_empty() && !anchor.is_empty() {
+        files.push(anchor)
+    }
+    if files.iter().any(|s| s == path) {
+        files.retain(|s| s != path)
+    } else {
+        files.push(path.into())
+    }
+    w.selected.set(files.last().cloned().unwrap_or_default());
+    w.selection.set(files);
+}
+fn clear_drag(u: Ui) {
+    u.space.dragging.set(vec![]);
+    u.space.drop_dir.set(None);
+}
+fn move_here(u: Ui, dir: String) {
+    let items = u.space.dragging.get_untracked();
+    clear_drag(u);
+    if !items.is_empty() {
+        act(u, Op::Transfer(items, dir, true))
+    }
+}
 fn row(u: Ui, path: String, is_dir: bool) -> impl IntoView + use<> {
     let w = u.space;
     let target = path.clone();
     let key = path.clone();
     let focus = path.clone();
     let active = path.clone();
+    let drag = path.clone();
+    let dest = path.clone();
+    let hover = path.clone();
+    let mark = path.clone();
+    let aria = path.clone();
     let filename = path.rsplit('/').next().unwrap_or_default().to_owned();
     let indent = path.matches('/').count() * 13 + 5;
     let icon = if is_dir {
@@ -145,13 +235,33 @@ fn row(u: Ui, path: String, is_dir: bool) -> impl IntoView + use<> {
         })
         .unwrap_or_default();
     view! {<button class="row tree-row" role="treeitem" style:padding-left=format!("{indent}px") title=path.clone()
-    class:selected=move||w.selected.with(|p|p==&active)
-    on:click=move |_|open(u,&target,is_dir)
+    class:selected=move||w.selected.with(|p|p==&active)||w.selection.with(|v|v.contains(&active))
+    aria-selected=move||(w.selected.with(|p|p==&aria)||w.selection.with(|v|v.contains(&aria))).to_string()
+    draggable="true" class:drop-target=move||w.drop_dir.with(|d|d.as_ref()==Some(&mark))
+    on:dragstart=move |_|{w.dragging.set(selected(u,&drag))}
+    on:dragover=move|e|{e.prevent_default();e.stop_propagation();if is_dir&&!w.dragging.with_untracked(Vec::is_empty){w.drop_dir.set(Some(hover.clone()))}else{w.drop_dir.set(None)}}
+    on:drop=move|e|{e.prevent_default();e.stop_propagation();if is_dir{move_here(u,dest.clone())}else{clear_drag(u)}}
+    on:dragend=move |_|clear_drag(u)
+    on:click=move |e|if e.ctrl_key()||e.meta_key()||e.shift_key(){pick(u,&target,e.shift_key())}else{open(u,&target,is_dir)}
     on:keydown=move|e|{
-        if e.key()=="F2"{w.selected.set(key.clone());name(u,"Rename");e.prevent_default()}
+        if matches!(e.key().as_str(),"ArrowUp"|"ArrowDown"){
+            e.prevent_default();
+            let down=e.key()=="ArrowDown";
+            let mut el=e.target().and_then(|t|t.dyn_into::<web_sys::Element>().ok());
+            while let Some(current)=el{
+                el=if down{current.next_element_sibling()}else{current.previous_element_sibling()};
+                if let Some(row)=&el && row.get_attribute("role").as_deref()==Some("treeitem"){
+                    let name=row.get_attribute("title").unwrap_or_default();
+                    if e.shift_key(){pick(u,&name,true)}else{w.selection.set(vec![]);w.selected.set(name)}
+                    if let Some(item)=row.dyn_ref::<web_sys::HtmlElement>(){let _=item.focus();}
+                    break
+                }
+            }
+        }
+        if e.key()=="F2"{w.selection.set(vec![]);w.selected.set(key.clone());name(u,"Rename");e.prevent_default()}
         if e.key()=="ContextMenu"||e.shift_key()&&e.key()=="F10"{w.selected.set(key.clone());w.menu.set(Some((110,160)));e.prevent_default()}
     }
-    on:contextmenu=move|e|{e.prevent_default();e.stop_propagation();w.selected.set(focus.clone());w.menu.set(Some((e.client_x(),e.client_y())))}>
+    on:contextmenu=move|e|{e.prevent_default();e.stop_propagation();w.selection.set(selected(u,&focus));w.selected.set(focus.clone());w.menu.set(Some((e.client_x(),e.client_y())))}>
     {if is_dir{view!{<span class="twisty" class:expanded=move||w.expanded.with(|v|v.contains(&label))>{icon!("chevron-right")}</span>}.into_any()}else{view!{<span class="twisty"></span>}.into_any()}}
     {icon}<span class="leaf">{filename}</span><small>{flag}</small>
     </button>
@@ -179,8 +289,18 @@ fn menu(u: Ui, x: i32, y: i32) -> impl IntoView {
     );
     let p = move || w.selected.get_untracked();
     let dismiss = move || w.menu.set(None);
+    let many = selected(u, &path).len() > 1;
     view! {<div class="catch" on:click=move |_|dismiss() on:contextmenu=move|e|{e.prevent_default();dismiss()}></div>
     <div class="context" role="menu" style=pos>
+    <div hidden=!many>
+    <button on:click=move |_|{dismiss();u.modal.set("folder-context")}>"Add to Agent Context"</button>
+    <button on:click=move |_|{dismiss();w.clipboard.set(Some((selected(u,&p()),true)))}>"Cut"</button>
+    <button on:click=move |_|{dismiss();w.clipboard.set(Some((selected(u,&p()),false)))}>"Copy"</button>
+    <button on:click=move |_|{dismiss();copy(u,selected(u,&p()).join("\n"))}>"Copy Relative Paths"</button>
+    <hr/>
+    <button class="danger" on:click=move |_|{dismiss();u.modal.set("trash")}>"Move selection to Recycle Bin…"</button>
+    </div>
+    <div hidden=many>
     <button hidden=is_dir on:click=move |_|open(u,&p(),false)>"Open"</button>
     <button hidden=is_dir on:click=move |_|{dismiss();w.only_agent.set(false);w.editing.set(true);send(Cmd::Side(u.state.with_untracked(|s|s.epoch),Some(p())));request_animation_frame(move||w.render(u,0))}>"Open to Side"</button>
     <button hidden=!is_dir on:click=move |_|name(u,"New file")>"New File"</button>
@@ -188,13 +308,13 @@ fn menu(u: Ui, x: i32, y: i32) -> impl IntoView {
     <button on:click=move |_|{dismiss();w.start(u,directory(u),false)}>"Open in Integrated Terminal"</button>
     <button on:click=move |_|act(u,Op::Reveal(p()))>"Reveal in File Manager"</button>
     <button hidden=root on:click=move |_|{dismiss();if is_dir{u.modal.set("folder-context")}else{act(u,Op::Context(p()))}}>"Add to Agent Context"</button>
+    <button hidden=!is_dir||root on:click=move |_|{dismiss();w.folder.set(p());view_panel(u,"Search");request_animation_frame(move||if let Some(i)=document().get_element_by_id("grep").and_then(|v|v.dyn_into::<HtmlInputElement>().ok()){let _=i.focus();})}>"Find in Folder"</button>
     <hr/>
-    <button hidden=root on:click=move |_|{dismiss();w.clipboard.set(Some((p(),true)))}>"Cut"</button>
-    <button hidden=root on:click=move |_|{dismiss();w.clipboard.set(Some((p(),false)))}>"Copy"</button>
+    <button hidden=root on:click=move |_|{dismiss();w.clipboard.set(Some((vec![p()],true)))}>"Cut"</button>
+    <button hidden=root on:click=move |_|{dismiss();w.clipboard.set(Some((vec![p()],false)))}>"Copy"</button>
     <button hidden=!is_dir disabled=move||w.clipboard.get().is_none() on:click=move |_|{
         if let Some((from,cut))=w.clipboard.get_untracked(){
-            let to=join(&p(),from.rsplit('/').next().unwrap_or_default());
-            act(u,if cut{Op::Move(from,to)}else{Op::Copy(from,to)})
+            act(u,Op::Transfer(from,p(),cut))
         }
     }>"Paste"</button>
     <button hidden=root on:click=move |_|{
@@ -209,7 +329,7 @@ fn menu(u: Ui, x: i32, y: i32) -> impl IntoView {
     <button hidden=!root on:click=move |_|act(u,Op::Refresh)>"Refresh"</button>
     <button hidden=!root on:click=move |_|{dismiss();w.expanded.set(vec![])}>"Collapse All"</button>
     <button class="danger" hidden=root on:click=move |_|{dismiss();u.modal.set("trash")}> "Move to Recycle Bin…"</button>
-    </div>}
+    </div></div>}
 }
 pub fn copy(u: Ui, s: String) {
     let promise = window().navigator().clipboard().write_text(&s);
@@ -222,16 +342,19 @@ pub fn copy(u: Ui, s: String) {
 pub fn confirm(u: Ui) -> impl IntoView {
     let trash = u.modal.get_untracked() == "trash";
     let path = u.space.selected.get_untracked();
+    let items = selected(u, &path);
     let blocked = trash
         && u.space.dirty.with_untracked(|paths| {
-            paths
-                .iter()
-                .any(|p| p == &path || p.starts_with(&format!("{path}/")))
+            paths.iter().any(|p| {
+                items
+                    .iter()
+                    .any(|path| p == path || p.starts_with(&format!("{path}/")))
+            })
         });
-    view! {<h2>{if trash{"Move to Recycle Bin?"}else{"Attach folder?"}}</h2><p>{path.clone()}</p>
+    view! {<h2>{if trash{"Move to Recycle Bin?"}else{"Attach folder?"}}</h2><pre>{items.join("\n")}</pre>
     <p>{if blocked{"Save or discard unsaved edits in this selection first."}else if trash{"This moves the item and its contents to the Windows Recycle Bin. Restore it from there if needed."}else{"Preview up to 30 indexed text files and 128 KiB in your draft. Hidden, ignored, sensitive and binary files are excluded. Nothing is sent until you submit."}}</p>
     <footer><button on:click=move |_|u.modal.set("")>"Cancel"</button><button disabled=blocked class="primary" on:click=move |_|{
-        u.modal.set("");act(u,if trash{Op::Trash(vec![path.clone()])}else{Op::Context(path.clone())})
+        u.modal.set("");act(u,if trash{Op::Trash(items.clone())}else{Op::AttachMany(items.clone())})
     }>{if trash{"Move to Recycle Bin"}else{"Attach to draft"}}</button></footer>}
 }
 pub fn tree(u: Ui) -> impl IntoView {
@@ -244,28 +367,15 @@ pub fn tree(u: Ui) -> impl IntoView {
     <button title="Collapse All" on:click=move |_|w.expanded.set(vec![])>{icon!("chevron-down")}</button></div>
     <input class="tree-filter" aria-label="Filter files" placeholder="Filter files" prop:value=move||u.file_filter.get() on:input=move|e|u.file_filter.set(event_target_value(&e))/>
     <small class="fs-error" role="alert">{move||w.fs_error.get()}</small>
-    <div class="tree" role="tree" on:contextmenu=move|e|{e.prevent_default();w.selected.set(String::new());w.menu.set(Some((e.client_x(),e.client_y())))}>
+    <div class="tree" role="tree" aria-multiselectable="true"
+    class:drop-target=move||w.drop_dir.with(|p|p.as_deref()==Some(""))
+    on:dragover=move|e|{e.prevent_default();if !w.dragging.with_untracked(Vec::is_empty){w.drop_dir.set(Some(String::new()))}}
+    on:drop=move |e|{e.prevent_default();move_here(u,String::new())}
+    on:contextmenu=move|e|{e.prevent_default();w.selection.set(vec![]);w.selected.set(String::new());w.menu.set(Some((e.client_x(),e.client_y())))}>
     {input(u,"")}
     {move||{
-        let q=u.file_filter.get().to_lowercase();
-        let expanded=w.expanded.get();
-        u.state.with(|s|{
-            let mut rows=s.folders.iter().map(|p|(p,true)).chain(s.files.iter().map(|p|(p,false))).filter(|(p,_)|{
-                if !q.is_empty(){return p.to_lowercase().contains(&q)}
-                let mut path=p.as_str();
-                while let Some((ancestor,_))=path.rsplit_once('/'){
-                    if !expanded.iter().any(|p|p==ancestor){return false}
-                    path=ancestor;
-                }
-                true
-            }).collect::<Vec<_>>();
-            rows.sort_by_key(|(p,dir)|{
-                let mut fields=p.split('/').map(|f|(false,f)).collect::<Vec<_>>();
-                if let Some(last)=fields.last_mut(){last.0 = !*dir}
-                fields
-            });
-            rows.into_iter().map(|(p,d)|row(u,p.clone(),d)).collect_view()
-        })
+        let rows=visible(u);
+        rows.into_iter().map(|(p,d)|row(u,p,d)).collect_view()
     }}
     </div>
     {move||w.menu.get().map(|(x,y)|menu(u,x,y))}

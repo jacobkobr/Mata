@@ -37,7 +37,7 @@ pub enum Action {
     Resume(Thread),
     ArchiveView(bool),
     Mark(Thread, bool, bool),
-    Find(String),
+    Find(u32, Option<mata_shared::SearchSpec>),
     Jump(String, usize),
     RequestCheck(String),
     AnswerCheck(u64, bool),
@@ -88,6 +88,7 @@ struct GitJob {
     handle: std::thread::JoinHandle<Result<mata_shared::Repository>>,
 }
 struct Engine {
+    search: Option<crate::search::Job>,
     git: Option<GitJob>,
     hub: crate::catalog::Hub,
     consoles: std::collections::BTreeMap<u32, crate::terminal::Console>,
@@ -120,7 +121,10 @@ impl Engine {
                 save_task(&db, thread, &task)?;
             }
         }
-        let mut view = View::default();
+        let mut view = View {
+            service_agent: std::env::var_os("MATA_OPENCODE").is_some(),
+            ..View::default()
+        };
         let settings = db.sql("SELECT port,model FROM settings")?;
         view.appearance = db
             .sql("SELECT record FROM appearance WHERE id=1")?
@@ -132,6 +136,7 @@ impl Engine {
         view.status = "Local only".into();
         view.library = crate::library::open(&db, &view.port)?;
         let mut e = Self {
+            search: None,
             git: None,
             hub: crate::catalog::Hub::new(&db)?,
             consoles: Default::default(),
@@ -164,6 +169,11 @@ impl Engine {
         }
         let project = crate::project::Project::open(dir)?;
         self.view.epoch += 1;
+        self.search = None;
+        self.view.searching = false;
+        self.view.search_spec = Default::default();
+        self.view.search_result.clear();
+        self.view.matches.clear();
         self.view.root = project.root.to_string_lossy().into_owned();
         self.view.folders = project.folders.clone();
         self.view.repo = None;
@@ -191,6 +201,9 @@ impl Engine {
         self.view.output = None;
     }
     fn reindex(&mut self) -> Result<()> {
+        self.search = None;
+        self.view.searching = false;
+        self.view.search_result.clear();
         self.view.matches.clear();
         if let Some(p) = &self.project {
             let p = crate::project::Project::open(p.root.clone())?;
@@ -365,7 +378,6 @@ impl Engine {
         Ok(())
     }
     fn open(&mut self, mode: i32, t: Thread) -> Result<()> {
-        self.view.matches.clear();
         self.view.line = None;
         self.query.clear();
         let scope = q(&self.scope(mode));
@@ -551,6 +563,25 @@ impl Engine {
         Ok(())
     }
     fn poll(&mut self) -> Result<bool> {
+        if let Some(job) = &self.search {
+            match job.rx.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                result => {
+                    if job.epoch == self.view.epoch {
+                        match result.unwrap_or_else(|_| Err("Search stopped.".into())) {
+                            Ok((hits, msg)) => {
+                                self.view.matches = hits;
+                                self.view.search_result = msg
+                            }
+                            Err(error) => self.view.search_result = error,
+                        }
+                    }
+                    self.search = None;
+                    self.view.searching = false;
+                    return Ok(true);
+                }
+            }
+        }
         if self
             .git
             .as_ref()
@@ -833,7 +864,7 @@ impl Engine {
             }
             Action::Folder if self.view.mode == 1 => {
                 if let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Open read-only workspace")
+                    .set_title("Open workspace")
                     .pick_folder()
                 {
                     self.mount(dir)?;
@@ -841,18 +872,18 @@ impl Engine {
                     return Ok(false);
                 }
             }
-            Action::Find(query) if self.view.mode == 1 => {
-                let p = self.project.as_ref().ok_or("Open a folder")?;
-                self.view.matches = p.search(&query, None)?;
-                self.view.status = format!(
-                    "{} {} · up to 100 in 8 MiB",
-                    self.view.matches.len(),
-                    if self.view.matches.len() == 1 {
-                        "match"
-                    } else {
-                        "matches"
-                    }
-                );
+            Action::Find(epoch, query) if self.view.mode == 1 && self.view.epoch == epoch => {
+                self.search = None;
+                self.view.searching = false;
+                self.view.matches.clear();
+                self.view.search_result = "Search cancelled.".into();
+                if let Some(spec) = query {
+                    let p = self.project.as_ref().ok_or("Open a folder")?;
+                    self.view.search_spec = spec.clone();
+                    self.view.searching = true;
+                    self.view.search_result = "Searching…".into();
+                    self.search = Some(crate::search::Job::new(epoch, p.clone(), spec));
+                }
             }
             Action::Jump(path, n) if self.view.mode == 1 => {
                 self.act(Action::Read(path))?;
@@ -1039,6 +1070,11 @@ impl Engine {
             Action::CloseProject(epoch) if epoch == self.view.epoch && self.view.mode == 1 => {
                 self.project = None;
                 self.view.epoch += 1;
+                self.search = None;
+                self.view.searching = false;
+                self.view.search_spec = Default::default();
+                self.view.search_result.clear();
+                self.view.matches.clear();
                 self.view.project = None;
                 self.view.file = None;
                 self.view.side = None;
@@ -1055,7 +1091,15 @@ impl Engine {
                 if let Context(name) = op {
                     self.view.attachment = Some(crate::files::context(p, &name)?);
                 } else {
-                    let result = crate::files::execute(p, &op);
+                    if let AttachMany(names) = &op {
+                        self.view.attachment = Some(crate::files::combined_context(p, names)?);
+                        return Ok(true);
+                    }
+                    let result = if let Transfer(names, to, cut) = &op {
+                        crate::files::transfer(p, names, to, *cut, &mut self.view.fs_warning)
+                    } else {
+                        crate::files::execute(p, &op)
+                    };
                     if !matches!(op, Reveal(_)) {
                         self.checks.pending = None;
                         if !matches!(op, Refresh) {
@@ -1539,6 +1583,7 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             e.view.conflict = None;
             e.view.chunks.clear();
             e.view.fs_result = None;
+            e.view.fs_warning.clear();
             e.view.restore = false;
             e.view.line = None;
             e.view.import_notice = None;
@@ -1546,7 +1591,8 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             e.view.attachment = None;
         }
         let result = match rx.recv_timeout(
-            if e.git.is_some()
+            if e.search.is_some()
+                || e.git.is_some()
                 || e.active.is_some()
                 || e.checks.run.is_some()
                 || !e.consoles.is_empty()

@@ -25,6 +25,7 @@ mod git;
 mod library;
 mod models;
 mod navigator;
+mod search;
 mod workspace;
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
@@ -332,10 +333,13 @@ impl Ui {
             self.scrolled.set(false);
             self.comparing.set(false);
             self.picks.set(vec![]);
-            self.git_visible.set(false);
-            self.right_hidden.set(next.project.is_none());
+            if first || self.state.with_untracked(|s| s.epoch != next.epoch) {
+                self.git_visible.set(false);
+                self.right_hidden.set(next.project.is_none());
+                self.find.set(false);
+                self.git_status.set(String::new());
+            }
             self.git_decision.set(None);
-            self.git_status.set(String::new());
             if next.mode == 1
                 && next.project.is_some()
                 && self.state.with_untracked(|s| s.project != next.project)
@@ -359,7 +363,6 @@ impl Ui {
             let (text, files) = split_prompt(&next.draft);
             self.draft.set(text);
             self.attachments.set(files);
-            self.find.set(false);
             self.fresh.set(false);
             self.modal.set("");
             request_animation_frame(focus);
@@ -375,11 +378,8 @@ impl Ui {
             && self.state.with_untracked(|s| s.preview.is_none())
             && next.mode == 1
         {
-            self.git_visible.set(false);
-            self.right_hidden.set(true);
+            // Reviewing a proposal must not switch the user's sidebar to Sessions.
             self.modal.set("review");
-            self.find.set(false);
-            self.files.set(false)
         }
         if self.git_busy.get_untracked()
             && let Some(result) = next.git_result.take()
@@ -802,16 +802,80 @@ fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
           }
 }
 
+fn receive_files(u: Ui, files: web_sys::FileList) {
+    let owner = u.thread();
+    let values = (0..files.length())
+        .filter_map(|i| files.item(i))
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return;
+    }
+    if values.len() > 12 || values.iter().map(|f| f.size()).sum::<f64>() > 524288. {
+        u.notice
+            .set("Attach up to 12 text files totaling 512 KiB at a time.".into());
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut ready = vec![];
+        for file in values {
+            let name = file.name();
+            if file.size() > 131072.
+                || name.contains(['\r', '\n'])
+                || file.type_().starts_with("image/")
+            {
+                u.notice.set(format!("Cannot attach {name}. This composer accepts UTF-8 text files up to 128 KiB each."));
+                return;
+            }
+            let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await;
+            if u.thread() != owner {
+                return;
+            }
+            let Some(text) = buffer
+                .ok()
+                .and_then(|v| String::from_utf8(web_sys::js_sys::Uint8Array::new(&v).to_vec()).ok())
+                .filter(|s| !s.contains('\0') && !s.contains(ATTACH))
+            else {
+                u.notice.set(format!("Cannot read {name} as a text attachment. Choose a UTF-8 file without embedded attachment markers."));
+                return;
+            };
+            ready.push(format!("{name} ---\n{text}"));
+        }
+        u.attachments.update(|items| {
+            for item in ready {
+                if !items.contains(&item) {
+                    items.push(item)
+                }
+            }
+        });
+        u.save_draft();
+        focus()
+    })
+}
 fn composer_view(u: Ui) -> impl IntoView {
+    let over = RwSignal::new(false);
     let busy = move || u.state.with(|s| s.busy || s.checking);
     let code = move || u.state.with(|s| s.mode == 1);
 
     view! {
               {move||(!u.notice.with(|s|s.is_empty())).then(||view!{<div class="notice">{move||u.notice.get()}<button title="Dismiss" on:click=move |_|u.notice.set(String::new())>{icon!("x")}</button></div>})}
-              <div class="composer">
+              <div class="composer" class:dropping=move||over.get()
+              on:dragover=move|e|{e.prevent_default();over.set(true)}
+              on:dragleave=move|_|over.set(false)
+              on:drop=move|e|{
+                  e.prevent_default();over.set(false);
+                  let tree=u.space.dragging.get_untracked();
+                  if !tree.is_empty(){
+                      u.space.selection.set(tree.clone());u.space.selected.set(tree[0].clone());
+                      u.modal.set("folder-context");
+                  }else if let Some(files)=e.data_transfer().and_then(|d|d.files()){receive_files(u,files)}
+              }>
            {compare::picker(u)}
               {move||chips(u,u.attachments.get(),true)}
-              <textarea id="draft" rows="1" placeholder=move||if code(){match u.intent.get(){"Edit"=>"Describe the outcome you want…","Plan"=>"What should we plan?",_=>"Ask about your code…"}}else{"Message Mata…"}
+              <textarea id="draft" rows="1" on:paste=move|e|{
+                  if let Some(files)=e.clipboard_data().and_then(|d|d.files()).filter(|f|f.length()>0){
+                      e.prevent_default();receive_files(u,files)
+                  }
+              } placeholder=move||if code(){match u.intent.get(){"Edit"=>"Describe the outcome you want…","Plan"=>"What should we plan?",_=>"Ask about your code…"}}else{"Message Mata…"}
               prop:value=move||u.draft.get() on:input=move|e|{
               u.draft.set(event_target_value(&e));u.save_draft();
               } on:keydown=move|e|{if e.key()=="Enter"&&!e.shift_key()&&!e.is_composing(){e.prevent_default();if !busy(){u.submit()}}}></textarea>
@@ -869,8 +933,8 @@ fn dialogs(u: Ui) -> impl IntoView {
                 },
                 "propose"=>view!{
                 <h2>"Propose an edit"</h2>
-                <p>{move||format!("Send this task with ranked file excerpts from {} to {} at 127.0.0.1:{}?",u.state.with(|s|s.project.clone().unwrap_or_default()),u.model.get(),u.port.get())}</p>
-                <small>"Mata can read more project files as needed. Review changes before applying them."</small>
+                <p>{move||format!("Send this task with relevant files from {} to {} at 127.0.0.1:{}?",u.state.with(|s|s.project.clone().unwrap_or_default()),u.model.get(),u.port.get())}</p>
+                <small>{move||if u.state.with(|s|s.service_agent){"The local coding service can search and edit an isolated copy of indexed text files. It cannot run project commands. Review changes before applying them."}else{"Mata can read more project files as needed. Review changes before applying them."}}</small>
                 <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{send(Cmd::Edit(u.thread(),u.port.get_untracked(),u.model.get_untracked(),u.message()));close()}>"Request proposal"</button></footer>
                 }.into_any(),
                 "session"=>view!{
@@ -907,16 +971,7 @@ fn rail(u: Ui) -> impl IntoView {
           <section class="rail" hidden=move||u.right_hidden.get()>
           <div hidden=move||!u.git_visible.get()>{git::panel(u)}</div>
     <div hidden=move||u.git_visible.get()||!u.find.get()>
-          <label class="search">{icon!("search")}<input placeholder="Find text · Enter" aria-label="Find project text" id="grep" on:keydown=move |e|if e.key()=="Enter"{send(Cmd::Find(field("grep")))}/></label>
-          <details class="local-replace"><summary>"Replace in project"</summary>
-          <label class="search"><input id="replacement" placeholder="Replace with" aria-label="Replace with"/></label>
-          <small>"Exact case · all indexed text files"</small>
-          <button class="reviewbtn primary" disabled=move||u.state.with(|s|s.busy||s.checking||s.preview.is_some())||!u.space.dirty.get().is_empty() on:click=move |_|send(Cmd::Replace(u.thread(),field("grep"),field("replacement")))>"Preview replacements"</button>
-          {move||(!u.space.dirty.get().is_empty()).then_some("Save open edits first.")}
-          </details>
-          {move||u.state.with(|s|s.matches.iter().map(|hit|{let path=hit.path.clone();let line=hit.line;
-          view!{<button class="hit" on:click=move |_|send(Cmd::Jump(path.clone(),line))><strong>{format!("{}:{}",hit.path,line)}</strong><span>{hit.text.clone()}</span></button>}
-          }).collect_view())}
+          {search::panel(u)}
           </div>
           <div class="explorer" hidden=move||u.git_visible.get()||u.find.get()>
           {explorer::tree(u)}
