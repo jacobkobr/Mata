@@ -7,6 +7,7 @@ pub(super) fn panel(u: Ui) -> impl IntoView {
     view! {<h2>"Manage models"</h2>
     <div class="library">
     <div class="gitbuttons">
+    <button class="browse-hub" on:click=move |_|u.modal.set("catalog")>{icon!("search")}{move||if u.state.with(|s|s.catalog.busy){"Catalog · active"}else{"Browse catalog"}}</button>
     <button class="primary" on:click=move |_|act(Op::Browse)>{icon!("plus")}"Import GGUF"</button>
     <button on:click=move |_|act(Op::Scan)>"Scan folder"</button>
     <button class="cache" on:click=move |_|act(Op::Cache)>"Find cached models"</button>
@@ -26,7 +27,7 @@ pub(super) fn panel(u: Ui) -> impl IntoView {
     {lib.entries.is_empty().then(||view!{<p>"Import a model or look for one in your local caches."</p>})}
     {lib.entries.iter().map(|entry|{
     let id=entry.id;let running=lib.running==Some(id);
-    let size=format!("{:.2} GiB · {} · {} trained context",entry.bytes as f64/1073741824.,entry.architecture,entry.context);
+    let size=format!("{} · {} · {} trained context",units(entry.bytes),entry.architecture,entry.context);
     view!{<section class="entry">
     <strong>{entry.name.clone()}</strong><small>{size}</small>
     <details><summary>"Location"</summary><p class="destination">{entry.path.clone()}</p></details>
@@ -59,4 +60,73 @@ pub(super) fn panel(u: Ui) -> impl IntoView {
     </div>
     </div>
     <footer><button on:click=move |_|u.modal.set("models")>"Server settings"</button><button class="primary done-library" on:click=move |_|u.modal.set("")>"Done"</button></footer>}
+}
+
+fn units(size: u64) -> String {
+    if size < 1024 * 1024 * 1024 {
+        format!("{:.2} MiB", size as f64 / 1048576.)
+    } else {
+        format!("{:.2} GiB", size as f64 / 1073741824.)
+    }
+}
+fn fit(size: u64) -> String {
+    let weights = size as f64 / 1073741824.;
+    let note = if weights <= 5.5 {
+        "Likely fits 8 GB VRAM at short context"
+    } else if weights <= 24. {
+        "Try fewer GPU layers or CPU with 32 GB RAM"
+    } else {
+        "May exceed 32 GB RAM"
+    };
+    format!("{} · {note}", units(size))
+}
+pub(super) fn catalog(u: Ui) -> impl IntoView {
+    use mata_shared::CatalogAction as A;
+    let search = move || send(Cmd::Catalog(A::Search(field("hub-query"))));
+    let busy = move || u.state.with(|s| s.catalog.busy);
+    let selected = RwSignal::new(String::new());
+    view! {
+        <h2>"Browse GGUF models"</h2>
+        <div class="library hub">
+        <p>"Search sends your query to Hugging Face. Downloads use its file servers. No chats or project files are sent."</p>
+        <div class="endpoint"><input id="hub-query" placeholder="Model, owner/repo or file URL" aria-label="Hugging Face search" disabled=busy
+        on:keydown=move|e|if e.key()=="Enter"&&!e.is_composing(){selected.set(String::new());search()}/>
+        <button class="hub-search" disabled=busy on:click=move |_|{selected.set(String::new());search()}>"Search"</button></div>
+        <div class="hub-status"><span role="status">{move||u.state.with(|s|s.catalog.status.clone())}</span>
+        <button class="hub-cancel" hidden=move||!busy() on:click=move |_|send(Cmd::Catalog(A::Stop))>"Cancel"</button></div>
+        {move||u.state.with(|s|{
+            let c=&s.catalog;
+            (c.total>0).then(||view!{<progress aria-label="Download" max=c.total value=c.bytes></progress><small>{format!("{:.2} / {:.2} MiB",c.bytes as f64/1048576.,c.total as f64/1048576.)}</small>})
+        })}
+        {move||u.state.with(|s|{
+            let c=&s.catalog;
+            if c.busy{return ().into_any()}
+            let choice=selected.get();
+            if let Some(file)=c.files.iter().find(|f|f.digest==choice){
+                let hash=choice.clone();
+                return view!{<div class="entry"><strong>{file.name.clone()}</strong><p>{c.repo.clone()}</p>
+                <small>{format!("{} bytes · license {}",file.size,c.license)}</small>
+                <p class="digest">{format!("SHA-256 {}",file.digest)}</p>
+                <p>"Save under this Mata profile and register after verification. A partial file may be retained for resume. Review the publisher and license before use."</p>
+                <div class="gitbuttons"><button on:click=move |_|selected.set(String::new())>"Back"</button>
+                <button class="primary confirm-download" on:click=move |_|{selected.set(String::new());send(Cmd::Catalog(A::Download(hash.clone())))}>"Download or resume"</button></div></div>}.into_any()
+            }
+            if !c.repo.is_empty(){
+                return view!{<h3>{c.repo.clone()}</h3>
+                <small>{format!("License {} · context {}",c.license,c.context.map_or_else(||"unknown".into(),|n|n.to_string()))}</small>
+                <p>"Estimates allow 2.5 GiB extra on a 3060 Ti for the display, compute and KV cache. Actual use grows with context."</p>
+                <div class="hub-results">{c.files.iter().map(|file|{
+                    let hash=file.digest.clone();
+                    view!{<button class="variant" title=file.name.clone() data-bytes=file.size.to_string() on:click=move |_|selected.set(hash.clone())>
+                    <strong>{file.name.clone()}</strong><small>{fit(file.size)}</small></button>}
+                }).collect_view()}</div>}.into_any()
+            }
+            view!{<div class="hub-results">{c.repos.iter().map(|repo|{
+                let id=repo.clone();
+                view!{<button class="repo-result" on:click=move |_|send(Cmd::Catalog(A::Inspect(id.clone())))>{repo.clone()}</button>}
+            }).collect_view()}</div>}.into_any()
+        })}
+        </div>
+        <footer><button class="back-library" on:click=move |_|u.modal.set("library")>{icon!("arrow-left")}"Model library"</button></footer>
+    }
 }

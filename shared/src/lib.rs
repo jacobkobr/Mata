@@ -26,6 +26,7 @@ pub struct Message {
 pub enum Command {
     Save(Thread, String, String, String),
     Terminal(TermInput),
+    Catalog(CatalogAction),
     Library(LibraryAction),
     Generation(Thread, Generation),
     Compare(Thread, String, Vec<String>, String, bool),
@@ -72,6 +73,7 @@ pub struct View {
     pub terminal: Option<u32>,
     pub bytes: Vec<u8>,
     pub exit: Option<String>,
+    pub catalog: Catalog,
     pub library: Library,
     pub generation: Generation,
     pub git_result: Option<String>,
@@ -278,4 +280,31 @@ pub enum TermInput {
     Text(u32, String),
     Resize(u32, u16, u16),
     Close(u32),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum CatalogAction {
+    Search(String),
+    Inspect(String),
+    Download(String),
+    Stop,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Catalog {
+    pub busy: bool,
+    pub status: String,
+    pub repos: Vec<String>,
+    pub repo: String,
+    pub revision: String,
+    pub license: String,
+    pub context: Option<u64>,
+    pub files: Vec<Variant>,
+    pub bytes: u64,
+    pub total: u64,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    pub size: u64,
+    pub digest: String,
 }

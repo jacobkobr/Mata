@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod agent;
+mod catalog;
 mod checks;
 mod db;
 mod desktop;

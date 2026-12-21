@@ -131,10 +131,13 @@ impl Runtime {
             .iter()
             .find(|e| e.id == id)
             .ok_or("Select a registered model")?;
-        if !matches!(context, 2048 | 4096 | 8192 | 16384 | 32768)
-            || layers > 128
-            || entry.context > 0 && u64::from(context) > entry.context
-        {
+        if entry.context > 0 && u64::from(context) > entry.context {
+            return Err(format!(
+                "Context exceeds this model’s {} tokens. Choose a smaller value below.",
+                entry.context
+            ));
+        }
+        if !matches!(context, 2048 | 4096 | 8192 | 16384 | 32768) || layers > 128 {
             return Err("Choose a supported context and 0–128 GPU layers".into());
         }
         if view.server.is_empty() {

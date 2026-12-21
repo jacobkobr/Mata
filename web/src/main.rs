@@ -21,6 +21,7 @@ mod compare;
 mod generation;
 mod git;
 mod library;
+mod models;
 mod navigator;
 mod workspace;
 fn storage() -> Option<web_sys::Storage> {
@@ -680,27 +681,8 @@ fn dialogs(u: Ui) -> impl IntoView {
                 "generation"=>generation::panel(u).into_any(),
           "terminal"=>workspace::approval(u).into_any(),
     "library"=>library::panel(u).into_any(),
-       "models"=>view!{
-                <h2>"Local inference"</h2><p>"Connect to llama.cpp or another OpenAI-compatible service on this computer."</p>
-                <label>"Endpoint"</label><div class="endpoint"><span>"http://127.0.0.1:"</span><input id="port" aria-label="Port" value=u.port.get_untracked()/><span>"/v1"</span>
-                <button on:click=move |_|{let p=field("port");u.port.set(p.clone());send(Cmd::Test(p))}>"Test"</button></div>
-                <button class="manage" on:click=move |_|u.modal.set("library")>{icon!("sliders-horizontal")}"Manage models"</button>
-       <label for="model">"Model"</label>
-             {move||u.state.with(|s|s.available.iter().map(|item|{
-             let request=item.request.clone();
-             view!{<button class="provider-model" title=item.id.clone() on:click=move |_|u.model.set(request.clone())>
-             <strong>{item.label()}</strong><b>{item.quant().to_owned()}</b><span>{item.status.clone()}</span>
-             <small>{format!("{} · {}{}", item.provider,item.id,item.context.map_or(String::new(),|n|format!(" · {n} context")))}</small>
-             </button>}}).collect_view())}
-                <input class="box" id="model" list="models" prop:value=move||u.model.get()/>
-                <datalist id="models">{move||u.state.with(|s|s.models.iter().map(|v|view!{<option value=v.clone()></option>}).collect_view())}</datalist>
-                <p>{move||u.state.with(|s|s.status.clone())}</p>
-                <small>"Mata sends completed history unless you choose Fresh. Your local service controls any onward connections."</small>
-                <footer><button on:click=move |_|send(Cmd::Import)>"Import chats"</button><button class="primary" on:click=move |_|{
-                let p=field("port");let m=field("model");if m.trim().is_empty(){return}
-                if let Some(store)=storage(){let _=store.set_item(&format!("model-{p}-{}",u.mode()),&m);}u.model.set(m);if p!=u.port.get_untracked(){u.port.set(p.clone());send(Cmd::Test(p))}close();
-                }>"Done"</button></footer>
-                }.into_any(),
+    "catalog"=>library::catalog(u).into_any(),
+       "models"=>models::panel(u).into_any(),
                 "checks"=>view!{
                 <h2>"Run project tests"</h2><p>{if u.state.with_untracked(|s|s.changes.is_empty()){"Test the working tree."}else{"Test an isolated copy with the selected changes. On failure Mata can send up to 2,700 bytes of diagnostics to your local model for revision. New runs require approval."}}</p>
                 <label for="filter">"Test name or module (optional)"</label>

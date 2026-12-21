@@ -21,6 +21,7 @@ enum Intent {
 pub enum Action {
     Save(Thread, String, String, String),
     Terminal(mata_shared::TermInput),
+    Catalog(mata_shared::CatalogAction),
     Library(mata_shared::LibraryAction),
     Generation(Thread, mata_shared::Generation),
     Compare(Thread, String, Vec<String>, String, bool),
@@ -77,6 +78,7 @@ struct Checks {
     run: Option<crate::checks::Run>,
 }
 struct Engine {
+    hub: crate::catalog::Hub,
     console: Option<crate::terminal::Console>,
     sequence: u32,
     runtime: Option<crate::library::Runtime>,
@@ -114,6 +116,7 @@ impl Engine {
         view.status = "Local only".into();
         view.library = crate::library::open(&db, &view.port)?;
         let mut e = Self {
+            hub: crate::catalog::Hub::new(&db)?,
             console: None,
             sequence: 0,
             runtime: None,
@@ -522,10 +525,10 @@ impl Engine {
         Ok(())
     }
     fn poll(&mut self) -> Result<bool> {
-        let mut terminal_changed = false;
+        let mut terminal_changed = self.hub.poll(&self.db, &mut self.view);
         if let Some(console) = &mut self.console {
             let (bytes, exit) = console.poll();
-            terminal_changed = !bytes.is_empty() || exit.is_some();
+            terminal_changed |= !bytes.is_empty() || exit.is_some();
             self.view.bytes = bytes;
             if let Some(reason) = exit {
                 self.view.exit = Some(reason);
@@ -1024,6 +1027,11 @@ impl Engine {
                     self.open(0, Thread(0))?;
                 }
             }
+            Action::Catalog(op) => {
+                if let Err(error) = self.hub.act(&mut self.view.catalog, op) {
+                    self.view.catalog.status = error;
+                }
+            }
             Action::Library(op) => {
                 if let Err(error) = self.library(op) {
                     self.view.library.status = error;
@@ -1309,7 +1317,7 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
         let result = match rx.recv_timeout(
             if e.active.is_some() || e.checks.run.is_some() || e.console.is_some() {
                 Duration::from_millis(22)
-            } else if e.runtime.is_some() {
+            } else if e.runtime.is_some() || e.view.catalog.busy {
                 Duration::from_millis(200)
             } else {
                 Duration::from_secs(60)
