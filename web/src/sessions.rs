@@ -109,9 +109,18 @@ fn item(u: Ui, s: &Snapshot, row: &Session) -> impl IntoView + use<> {
         <button class="row" title=caption.clone() aria-current=selected.to_string() on:click=move |_|{
             if !cross || allowed(u){send(Cmd::Open(mode,id))}
         }>
-        {if row.pinned{view!{<span class="pinned" title="Pinned">"★"</span>}.into_any()}else{icon!("message-square").into_any()}}
-        {row.unread.then(||view!{<i class="unread-dot" title="Unread"></i>})}<span class="session-name">{caption.clone()}</span>
-        {(!state.is_empty()).then(||view!{<span class="session-state">{state.to_owned()}</span>})}</button>
+        <span class="session-name">{caption.clone()}</span>
+        {row.pinned.then(||view!{<span class="pinned" role="img" aria-label="Pinned" title="Pinned">{icon!("pin")}</span>})}
+        {(!state.is_empty()).then(||view!{
+            <span class="session-state" role="img" data-state=state.to_owned() title=state.to_owned() aria-label=state.to_owned()>
+            {match state {
+                "Running"=>icon!("rotate-ccw").into_any(),
+                "Review"=>icon!("eye").into_any(),
+                "Stopped"=>icon!("square").into_any(),
+                _=>icon!("circle-alert").into_any(),
+            }}</span>
+        })}
+        {row.unread.then(||view!{<i class="unread-dot" role="img" aria-label="Unread" title="Unread"></i>})}</button>
         <button class="session-more" title="Session actions" aria-label=format!("Actions for {caption}") aria-haspopup="menu"
           on:click=move|e|{
             if let Some(el)=e.target().and_then(|x|x.dyn_into::<web_sys::Element>().ok()).and_then(|x|x.closest("button").ok().flatten()){
@@ -140,20 +149,22 @@ pub fn list(u: Ui) -> impl IntoView {
         })
     });
     view! {
-        <div class="session-head">
-        <button class:chosen=move||!u.state.with(|s|s.archive_view) aria-pressed=move||(!u.state.with(|s|s.archive_view)).to_string() on:click=move |_|send(Cmd::ArchiveView(false))>{move||if u.state.with(|s|s.mode==1){"Tasks"}else{"Recent"}}</button>
-        <button class="archived-view" class:chosen=move||u.state.with(|s|s.archive_view) aria-pressed=move||u.state.with(|s|s.archive_view).to_string() on:click=move |_|send(Cmd::ArchiveView(true))>"Archived"</button>
-        </div>
+        <button class="archive-back" hidden=move||!u.state.with(|s|s.archive_view)
+          on:click=move |_|send(Cmd::ArchiveView(false)) title="Back to recent conversations">{icon!("arrow-left")}"Archived"</button>
         <nav aria-label="Conversations">
         {move||rows.with(|_|u.state.with_untracked(|s|{
             if s.mode==0 {
                 return view!{<div>{grouped(u,s,s.list.iter().collect())}
                 {s.list.is_empty().then(||view!{<small>"No results"</small>})}</div>}.into_any()
             }
-            let mut paths=vec![s.root.clone()];
-            for path in s.recent.iter().map(|r|&r.1).chain(s.roots.iter()) {
+            let mut paths=s.roots.clone();
+            for path in s.recent.iter().map(|r|&r.1).chain(std::iter::once(&s.root)) {
                 if !paths.contains(path){paths.push(path.clone())}
             }
+            // Folder order follows conversation activity, even across workspace switches.
+            paths.sort_by_cached_key(|path|std::cmp::Reverse(s.list.iter()
+                .filter(|row|row.project==*path)
+                .filter_map(|row|row.last_turn.map(|turn|(row.last_sent,turn))).max()));
             let search=!u.search.get().is_empty()||s.archive_view;
             view!{<div class="task-groups">
                 {paths.iter().filter_map(|path|{
@@ -162,15 +173,14 @@ pub fn list(u: Ui) -> impl IntoView {
                     let group=path.clone();let toggle=group.clone();
                     let name=if path.is_empty(){"No folder".to_owned()}else{folder_label(path,&paths)};
                     let active=path==&s.root;
-                    let closed=move||collapsed.with(|v|v.contains(&group));let hidden=closed.clone();
-                    let count=rows.len();
+                    let closed=move||!search&&collapsed.with(|v|v.contains(&group));let hidden=closed.clone();
                     let new_path=path.clone();
                     let new_label=format!("New task in {name}");
                     Some(view!{<section class="task-group">
                         <div class="group-tools">
-                        <button class="group-heading" title=path.clone() class:current=active aria-expanded=move||(!closed()).to_string()
+                        <button class="group-heading" disabled=search title=path.clone() class:current=active aria-expanded=move||(!closed()).to_string()
                             on:click=move |_|collapsed.update(|v|if v.contains(&toggle){v.retain(|p|p!=&toggle)}else{v.push(toggle.clone())})>
-                            {icon!("chevron-down")}{icon!("folder")}<span class="group-label">{name}</span><small>{count}</small>
+                            <span class="group-label">{name}</span>{icon!("chevron-down")}
                         </button>
                         <button class="group-new" hidden=search title=new_label.clone() aria-label=new_label on:click=move |_|{
                             collapsed.update(|v|v.retain(|p|p!=&new_path));
@@ -265,6 +275,8 @@ fn active_dialog(u: Ui, modal: &'static str) {
     u.session_target
         .set(Some(u.state.with_untracked(|s| Target {
             row: Session {
+                last_sent: s.messages.last().and_then(|m| m.sent_at),
+                last_turn: s.messages.last().and_then(|m| m.id.parse().ok()),
                 project: s.root.clone(),
                 thread: s.thread,
                 title: s.title.clone(),
@@ -426,11 +438,42 @@ pub fn organize(u: Ui) -> impl IntoView {
 }
 
 fn grouped(u: Ui, s: &Snapshot, rows: Vec<&Session>) -> impl IntoView + use<> {
-    let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    // Calendar boundaries use the local time zone, including daylight saving changes.
+    use web_sys::js_sys::Date;
+    let now = Date::new_0();
+    let midnight = |days| {
+        Date::new_with_year_month_day(
+            now.get_full_year(),
+            now.get_month() as i32,
+            now.get_date() as i32 - days,
+        )
+        .get_time() as i64
+            / 1000
+    };
+    let (today, yesterday) = if s.mode == 0 {
+        (midnight(0), midnight(1))
+    } else {
+        (0, 0)
+    };
+    let mut groups = std::collections::BTreeMap::<(u8, &str), Vec<_>>::new();
     for row in rows {
-        groups.entry(&row.section).or_default().push(row);
+        let key = if s.mode == 1 {
+            (0, row.section.as_str())
+        } else if row.pinned {
+            (0, "Pinned")
+        } else if !row.section.is_empty() {
+            (1, row.section.as_str())
+        } else {
+            match row.last_sent {
+                Some(t) if t >= today => (2, "Today"),
+                Some(t) if t >= yesterday => (3, "Yesterday"),
+                None if row.last_turn.is_none() => (5, "Drafts"),
+                _ => (4, "Earlier"),
+            }
+        };
+        groups.entry(key).or_default().push(row);
     }
-    groups.into_iter().map(|(name,rows)|view!{
+    groups.into_iter().map(|((_,name),rows)|view!{
         {(!name.is_empty()).then(||view!{<div class="section-name">{name.to_owned()}</div>})}
         {rows.into_iter().map(|row|item(u,s,row)).collect_view()}
     }).collect_view()

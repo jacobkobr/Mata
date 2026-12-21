@@ -317,6 +317,8 @@ impl Engine {
                     project: r[4].clone(),
                     section: r[5].clone(),
                     unread: r[6] == "1",
+                    last_sent: r[7].parse().ok(),
+                    last_turn: r[8].parse().ok(),
                     title: r[1].clone(),
                     pinned: r[2] == "1",
                     state: r[3].clone(),
@@ -330,8 +332,8 @@ impl Engine {
                 .into_iter()
                 .map(|mut r| r.remove(0))
                 .collect();
-            v.recent=self.db.sql(&format!("SELECT max(id),project,count(*) FROM threads LEFT JOIN marks ON marks.thread=threads.id
-                WHERE mode=1 AND project!='' AND project!={} GROUP BY project ORDER BY max(seen) DESC,max(id) DESC LIMIT 12",q(&scope)))?.into_iter()
+            v.recent=self.db.sql(&format!("SELECT max(id),project,count(*) FROM conversation_activity
+                WHERE mode=1 AND project!='' AND project!={} GROUP BY project ORDER BY max(sent) DESC,max(last_turn) DESC,max(id) DESC LIMIT 12",q(&scope)))?.into_iter()
                 .map(|r|Ok((Thread(id(&r[0])?),r[1].clone(),r[2].parse().unwrap_or_default()))).collect::<Result<_>>()?;
         }
         let rows = self.db.sql(&format!(

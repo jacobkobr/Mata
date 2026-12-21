@@ -39,6 +39,10 @@ async function open(project){
  return page
 }
 let page
+const toggleTheme=async()=>{
+ await page.locator('.app-menus .menu-trigger',{hasText:'View'}).click()
+ await page.getByRole('menuitem',{name:'Toggle theme'}).click()
+}
 const shot=async name=>{await page.waitForTimeout(200);await page.screenshot({path:'results/'+name+'.png'})}
 try{
  page=await open()
@@ -55,6 +59,16 @@ try{
  await page.locator('.session-menu').getByText('Unpin').click()
  await page.locator('nav .pinned').waitFor({state:'detached'})
  await shot('chat-rows')
+ await page.keyboard.press('Control+k')
+ await page.locator('#search').fill('nonexistent conversation')
+ await page.getByText('No results',{exact:true}).waitFor()
+ await page.keyboard.press('Escape')
+ await page.locator('nav .session-entry').first().waitFor()
+ assert.equal(await page.locator('#search').isVisible(),false)
+ await page.click('.archived-view')
+ await page.locator('.archive-back').waitFor()
+ await page.click('.archive-back')
+ await page.locator('nav .session-entry').first().waitFor()
  await page.locator('.model').click()
  await shot('settings')
  await page.locator('#port').fill('0')
@@ -92,7 +106,7 @@ try{
  await page.locator('.code').waitFor()
  assert.equal(await page.inputValue('#draft'),'')
  await shot('code')
- await page.locator('[title="Toggle theme"]').click()
+ await toggleTheme()
  await page.setViewportSize({width:775,height:580})
  await shot('narrow')
  await page.click('#mode-toggle')
@@ -115,6 +129,7 @@ try{
  await page.close()
  await new Promise(r=>setTimeout(r,600))
  page=await open()
+ await page.click('.find-conversations')
  await page.fill('#search','cobalt')
  await page.waitForTimeout(500)
  assert.equal(await page.locator('article').count(),2)
@@ -190,7 +205,7 @@ try{
  await page.locator('.stage-hunk').first().waitFor()
  assert.equal(await page.locator('.stage-hunk').count(),30)
  for(const theme of ['light','dark']){
- if(theme==='dark')await page.locator('[title="Toggle theme"]').click()
+ if(theme==='dark')await toggleTheme()
  for(const [width,height] of [[1225,840],[1440,900],[775,620]]){
  await page.setViewportSize({width,height})
  await shot('git-'+theme+'-'+width)

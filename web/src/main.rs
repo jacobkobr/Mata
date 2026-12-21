@@ -122,6 +122,7 @@ struct Ui {
     session_target: RwSignal<Option<sessions::Target>>,
     session_menu: RwSignal<bool>,
     search: RwSignal<String>,
+    show_search: RwSignal<bool>,
     notice: RwSignal<String>,
     files: RwSignal<bool>,
     fresh: RwSignal<bool>,
@@ -372,6 +373,7 @@ impl Ui {
             self.remember
                 .update(|v| v[next.mode as usize] = next.thread);
             self.search.set(String::new());
+            self.show_search.set(false);
             let (text, files) = split_prompt(&next.draft);
             self.draft.set(text);
             self.attachments.set(files);
@@ -499,6 +501,7 @@ fn app() -> impl IntoView {
         session_target: RwSignal::new(None),
         session_menu: RwSignal::new(false),
         search: RwSignal::new(String::new()),
+        show_search: RwSignal::new(false),
         notice: RwSignal::new(String::new()),
         files: RwSignal::new(false),
         fresh: RwSignal::new(false),
@@ -655,11 +658,7 @@ fn app() -> impl IntoView {
               <button class="tag" hidden=move||u.state.with(|s|s.connected) on:click=move |_|u.modal.set("models")>"Check connection"</button>
               <div class="header-tools" hidden=move||!code.get()||u.state.with(|s|s.project.is_none())>
               <button class="plain return-agent" title=move||if u.space.only_agent.get(){"Show editor"}else{"Focus agent"} hidden=move||!u.state.with(|s|s.file.is_some()||s.repo.as_ref().is_some_and(|r|u.git_visible.get()&&!r.title.is_empty())) on:click=move |_|{u.space.full.set(false);u.space.only_agent.update(|v|*v = !*v)}>{icon!("panel-right")}</button>
-              <button class="quick-open plain" title="Quick open (Ctrl+P)" on:click=move |_|navigator::open(u,false)>{icon!("files")}</button>
-              <button class="terminal-open plain" title="Terminal" class:chosen=move||u.space.console.get() on:click=move |_|u.space.toggle_terminal(u)>{icon!("square-terminal")}</button>
-              <button class="plain commands" title="Commands (Ctrl+Shift+P)" on:click=move |_|navigator::open(u,true)>{icon!("list-checks")}</button>
               </div>
-              <button title="Toggle theme" class="plain" on:click=move |_|u.theme()>{move||if u.dark.get(){icon!("sun").into_any()}else{icon!("moon").into_any()}}</button>
               </header>
               <div class="workspace">
               {workspace::editor(u)}{git::pane(u)}<div class="divider dock-divider" data-divider="dock"></div>
@@ -711,22 +710,43 @@ fn app() -> impl IntoView {
 }
 fn sidebar(u: Ui) -> impl IntoView {
     let code = move || u.state.with(|s| s.mode == 1);
+    let project = move || code() && u.state.with(|s| s.project.is_some());
+    let panel = move || project() && !u.right_hidden.get();
+    let searching = move || !panel() && u.show_search.get();
+    let archive = move || !panel() && u.state.with(|s| s.archive_view);
     view! {
     <aside>
-    <div class="views" hidden=move||!code()||u.state.with(|s|s.project.is_none())>
-    <button class="sessions-open" title="Sessions" class:chosen=move||u.right_hidden.get() on:click=move |_|explorer::view_panel(u,"Sessions")>{icon!("message-square")}</button>
-    <button class="explorer-open" title="Explorer (Ctrl+Shift+E)" class:chosen=move||!u.right_hidden.get()&&!u.git_visible.get()&&!u.find.get() on:click=move |_|explorer::view_panel(u,"Explorer")>{icon!("files")}</button>
-    <button title="Search project text" class:chosen=move||u.find.get()&&!u.right_hidden.get()&&!u.git_visible.get() on:click=move |_|explorer::view_panel(u,"Search")>{icon!("search")}</button>
-    <button class="git-open" title="Source control" class:chosen=move||u.git_visible.get() on:click=move |_|git::open(u)>{icon!("git-branch")}</button>
+    <div class="history-tools">
+        <button class="archived-view" aria-pressed=move||archive().to_string()
+            title=move||if archive(){"Back to recent conversations"}else{"Archived conversations"}
+            on:click=move |_|{
+                let next=!archive();
+                explorer::view_panel(u,"Sessions");
+                send(Cmd::ArchiveView(next))
+            }>{icon!("archive")}</button>
+        <button class="find-conversations" title="Search conversations (Ctrl+K)" aria-controls="search"
+            aria-expanded=move||searching().to_string()
+            on:click=move |_|if searching(){menu::close_search(u)}else{menu::search_sessions(u)}>{icon!("search")}</button>
+    </div>
+    <div class="views" class:panel-icons=panel>
+        <button class="new" hidden=panel title=move||if code(){"New task (Ctrl+N)"}else{"New chat (Ctrl+N)"} on:click=move |_|send(Cmd::New(u.mode()))>{icon!("square-pen")}{move||if code(){"New task"}else{"New chat"}}</button>
+        <button class="sessions-open" hidden=move||!panel() title="Sessions" on:click=move |_|explorer::view_panel(u,"Sessions")>{icon!("message-square")}</button>
+        <button class="explorer-open" hidden=move||!project() title="Explorer (Ctrl+Shift+E)" aria-pressed=move||(panel()&&!u.git_visible.get()&&!u.find.get()).to_string() on:click=move |_|explorer::view_panel(u,"Explorer")>{icon!("files")}<span>"Explorer"</span></button>
+        <button hidden=move||!project() title="Search project text" aria-pressed=move||(panel()&&u.find.get()&&!u.git_visible.get()).to_string() on:click=move |_|navigator::select(u,">Search project")>{icon!("search")}<span>"Search files"</span></button>
+        <button class="git-open" hidden=move||!project() title="Source control" aria-pressed=move||(panel()&&u.git_visible.get()).to_string() on:click=move |_|git::open(u)>{icon!("git-branch")}<span>"Source control"</span></button>
     </div>
     {rail(u)}
-    <div class="sessions" hidden=move||code()&&u.state.with(|s|s.project.is_some())&&!u.right_hidden.get()>
-    <button class="new" on:click=move |_|send(Cmd::New(u.mode()))>{icon!("square-pen")}{move||if code(){"New task"}else{"New chat"}}<span class="grow"></span><kbd>"Ctrl N"</kbd></button>
-    <label class="search">{icon!("search")}<input id="search" placeholder="Search" prop:value=move||u.search.get() on:input=move|e|{let s=event_target_value(&e);u.search.set(s.clone());send(Cmd::Search(s))}/><kbd>"Ctrl K"</kbd></label>
-    <div class="projects" hidden=move||u.state.with(|s|s.project.is_some())>
+    <div class="sessions" hidden=panel>
+    <div class="search" hidden=move||!searching()>
+        {icon!("search")}
+        <input id="search" aria-label="Search conversations" placeholder="Search" prop:value=move||u.search.get()
+            on:keydown=move |e|if e.key()=="Escape"{e.prevent_default();e.stop_propagation();menu::close_search(u)}
+            on:input=move|e|{let s=event_target_value(&e);u.search.set(s.clone());send(Cmd::Search(s))}/>
+        <button aria-label="Close search" title="Close search (Esc)" on:click=move |_|menu::close_search(u)>{icon!("x")}</button>
+    </div>
+    <div class="projects" hidden=move||project()||archive()||searching()>
     {move||u.state.with(|s|s.mode==1 && s.project.is_none()&&!s.roots.is_empty()).then(||sessions::roots(u))}
     <button class="new" on:click=move |_|{u.files.set(true);if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Folder)}else{u.notice.set("Save or discard open edits before changing projects.".into())}}>{icon!("folder-open")}"Open folder"</button>
-    {move||u.state.with(|s|s.project.clone()).map(|name|view!{<button class="project" on:click=move |_|{u.right_hidden.set(false);u.git_visible.set(false);u.find.set(false);u.files.set(true)}>{icon!("folder")}{name}</button>})}
     <details class="recent-folders" hidden=move||u.state.with(|s|s.recent.is_empty())>
     <summary>"Recent folders"</summary>
     {move||u.state.with(|s|s.recent.iter().map(|(t,path,n)|{

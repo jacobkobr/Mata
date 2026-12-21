@@ -84,6 +84,18 @@ impl Db {
         }
         db.sql("CREATE TABLE IF NOT EXISTS turn_times(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE, sent INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS organization(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE, section TEXT NOT NULL DEFAULT '', unread INTEGER NOT NULL DEFAULT 0)")?;
+        // The last turn is an indexed lookup. Opening a session changes marks.seen
+        // for restoration, but must never change its position in history.
+        db.sql(
+            "CREATE TEMP VIEW conversation_activity AS
+            SELECT threads.id,threads.title,threads.project,threads.mode,
+                   latest.id AS last_turn,latest.state,turn_times.sent
+            FROM threads
+            LEFT JOIN turns AS latest ON latest.id=(
+                SELECT id FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1
+            )
+            LEFT JOIN turn_times ON turn_times.turn=latest.id",
+        )?;
         db.sql("CREATE TABLE IF NOT EXISTS workspace_roots(path TEXT PRIMARY KEY COLLATE NOCASE)")?;
         db.sql("CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
@@ -160,7 +172,7 @@ impl Db {
         let scope = if mode == 1 {
             // Include the current folder, open roots and recently used projects.
             format!(
-                "(project={} OR project IN (SELECT path FROM workspace_roots) OR project IN (SELECT project FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode=1 AND project!='' GROUP BY project ORDER BY max(seen) DESC,max(id) DESC LIMIT 13))",
+                "(project={} OR project IN (SELECT path FROM workspace_roots) OR project IN (SELECT project FROM conversation_activity WHERE mode=1 AND project!='' GROUP BY project ORDER BY max(sent) DESC,max(last_turn) DESC,max(id) DESC LIMIT 13))",
                 q(project)
             )
         } else {
@@ -177,16 +189,46 @@ impl Db {
         };
         self.sql(&format!(
             "SELECT id,title,coalesce(pinned,0),
-                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),''),project,coalesce(section,''),coalesce(unread,0)
-             FROM threads LEFT JOIN organization ON organization.thread=threads.id LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND {scope}
+                coalesce(state,''),project,coalesce(section,''),coalesce(unread,0),sent,last_turn
+             FROM conversation_activity AS c
+             LEFT JOIN organization ON organization.thread=c.id LEFT JOIN marks ON marks.thread=c.id
+             WHERE mode={mode} AND {scope}
              AND coalesce(archived,0)={archived}{filter}
-             ORDER BY project={} DESC,coalesce(pinned,0) DESC,coalesce(seen,0) DESC,id DESC LIMIT 500",q(project)
+             ORDER BY coalesce(pinned,0) DESC,sent DESC,last_turn DESC,id DESC LIMIT 500"
         ))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_order_tracks_sent_messages_not_visits() -> Result<()> {
+        let db = Db::open(":memory:")?;
+        db.sql("INSERT INTO threads(mode,title) VALUES(0,'First'),(0,'Second'),(0,'Legacy'),(0,'Draft');
+            INSERT INTO turns(thread,prompt,model,state) VALUES(1,'Hello','test','Stopped'),(2,'Hello','test','Complete'),(3,'Hello','test','Complete');
+            INSERT INTO turn_times VALUES(1,200),(2,300);
+            INSERT INTO marks(thread,seen) VALUES(1,99),(2,10),(3,101),(4,102)")?;
+        let ids = || -> Result<Vec<String>> {
+            Ok(db
+                .history(0, "")?
+                .into_iter()
+                .map(|r| r[0].clone())
+                .collect())
+        };
+        assert_eq!(ids()?, ["2", "1", "3", "4"]);
+        db.sql("UPDATE marks SET seen=1000 WHERE thread=1;UPDATE threads SET draft='pending' WHERE id=1")?;
+        assert_eq!(ids()?, ["2", "1", "3", "4"]);
+        db.sql(
+            "INSERT INTO turns(thread,prompt,model,state) VALUES(1,'Again','test','Running');
+            INSERT INTO turn_times VALUES(4,300)",
+        )?;
+        assert_eq!(ids()?, ["1", "2", "3", "4"]);
+        db.sql("UPDATE marks SET pinned=1 WHERE thread=2")?;
+        assert_eq!(ids()?, ["2", "1", "3", "4"]);
+        db.sql("UPDATE marks SET archived=1 WHERE thread=2")?;
+        assert_eq!(ids()?, ["1", "3", "4"]);
+        Ok(())
+    }
     #[test]
     fn recover_and_search() -> Result<()> {
         let file = std::env::temp_dir().join(format!(

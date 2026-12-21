@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub struct Thread(pub i64);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    pub last_sent: Option<i64>,
+    pub last_turn: Option<i64>,
     pub section: String,
     pub unread: bool,
     pub project: String,

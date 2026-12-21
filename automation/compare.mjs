@@ -33,8 +33,9 @@ export async function compare(open,profile){
  try{
  page=await open()
  await page.setViewportSize({width:1225,height:840})
+ const previous=await page.locator('nav .session-entry').count()
  await page.keyboard.press('Control+n')
- await page.locator('article').waitFor({state:'detached',strict:false}).catch(async()=>{await page.waitForFunction(()=>!document.querySelector('article'))})
+ await page.waitForFunction(count=>document.querySelectorAll('nav .session-entry').length===count+1&&!document.querySelector('article'),previous)
  await page.locator('.model').click()
  await page.fill('#port',String(server.address().port))
  await page.getByText('Test',{exact:true}).click()

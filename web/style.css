@@ -38,7 +38,7 @@ nav{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}
 .row .icon svg{width:15px;height:15px;color:var(--muted)}
 .row.selected{background:var(--active);color:var(--ink);font-weight:510}
 .row span,.model span:not(.icon),.settings small,.title,.filebar>span:not(.icon){text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-.settings{padding:12px 8px 6px;text-align:left;border-top:1px solid var(--border);border-radius:0;gap:11px}
+.settings{text-align:left}
 .brand{display:grid;place-items:center;width:31px;height:31px;border-radius:10px;background:var(--ink);color:var(--paper);font-size:17px;font-weight:630;letter-spacing:-.055em;flex:none}
 .settings>div{min-width:0}
 strong{font-weight:600}
@@ -312,7 +312,6 @@ summary{cursor:pointer}
 .discard button,.save-file{font-weight:600;color:var(--accent)}
 /* FitAddon deducts padding on xterm itself from the available rows and columns. */
 #pty .xterm{height:100%;padding:8px 6px 6px 12px;font-family:Mono,monospace}
-.terminal-open.chosen{color:var(--accent);background:var(--soft)}
 @media(max-width:1100px){.withfile .editor{min-width:285px}.code .projectbar{gap:3px}}
 
 .cm-editor .cm-panels .cm-search{display:flex;gap:6px;flex-wrap:wrap;font:12px Geist;padding:8px;background:var(--side);color:var(--ink)}
@@ -348,12 +347,8 @@ summary{cursor:pointer}
 .local-replace .reviewbtn{margin:5px 0;font-size:12px}
 
 #quick{margin-top:14px}
-.session-head{display:flex;align-items:center;justify-content:space-between;gap:5px}
-.session-head{padding:3px;margin:12px 0 9px;border-radius:9px;background:var(--paper);border:1px solid var(--border)}
-.session-head button{padding:4px 7px;gap:6px}
-.session-head button{flex:1;border-radius:6px;color:var(--muted);min-height:28px;font-size:12px}.session-head button.chosen{background:var(--active);color:var(--ink);font-weight:600}
 .row .session-name{flex:1;text-align:left}
-.row .session-state,.project small{font-size:11px;color:var(--muted)}
+.project small{font-size:11px;color:var(--muted)}
 .recent-folders{max-height:22vh;overflow:auto}
 .recent-folders summary{padding:8px 11px;font-size:12px;color:var(--muted);cursor:pointer}
 .recent-folders button span:not(.icon){flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
@@ -389,11 +384,7 @@ summary{cursor:pointer}
 .modes .active{background:var(--paper)}
 .sessions,.explorer,.tree-wrap{display:flex;flex-direction:column;flex:1;min-height:0}
 .views,.side-footer,.tree-head,.header-tools,.term-tabs{display:flex;align-items:center;gap:4px}
-.views{justify-content:space-between;padding:0 0 10px;border-bottom:1px solid var(--border)}
-.views button{height:32px;flex:1;min-width:0}
-.chosen,.views .chosen{background:var(--active);color:var(--ink)}
-.side-footer{justify-content:space-between;border-top:1px solid var(--border);padding-top:8px;margin-top:auto}
-.side-footer .settings{border:0;border-radius:8px;padding:7px 10px}
+.chosen{background:var(--active);color:var(--ink)}
 .divider{width:6px;flex:none;margin:0 -3px;z-index:3;cursor:col-resize;touch-action:none}
 .divider:hover,.divider:active{background:color-mix(in srgb,var(--accent) 45%,transparent)}
 .fold .side-divider,.dock-divider,.focusfile .dock-divider{display:none}
@@ -475,12 +466,12 @@ button:active:not(:disabled){transform:scale(.985);transition:transform .075s}
 @keyframes menu-in{from{opacity:.25;transform:translateY(-3px)}}
 @media(max-width:980px){
 .withfile:not(.onlyagent) .workspace .chat,.gitdiff:not(.onlyagent) .workspace .chat,.withfile .workspace .divider,.gitdiff .workspace .divider{display:none}
-.branch-name,.projectbar .icon,.quick-open{display:none}
+.branch-name,.projectbar .icon{display:none}
 .projectbar strong{max-width:110px}
 }
 @media(max-width:760px){
 header{gap:2px;padding:0 6px}
-.code .tools .history,.code .tools .model>.icon:first-child,.quick-open,.commands,.tag{display:none}
+.code .tools .history,.code .tools .model>.icon:first-child,.tag{display:none}
 .code .tools{gap:1px}
 .filebar{flex-wrap:wrap}
 }
@@ -496,7 +487,6 @@ header{gap:2px;padding:0 6px}
 .compact header{height:44px}
 .compact .filebar{padding-top:2px;padding-bottom:2px}
 .compact .tree-row{min-height:25px}
-.compact .views{padding-bottom:6px}
 .submit,.primary{background:var(--highlight,var(--accent))}
 .submit:hover,.primary:hover{background:var(--highlight,var(--accent));filter:brightness(.92)}
 .prompt{font-size:var(--chat-size,16px);line-height:1.55}
@@ -557,18 +547,17 @@ header{gap:2px;padding:0 6px}
 
 .context>div>button{width:100%;text-align:left;justify-content:flex-start}
 .tree .drop-target,.tree.drop-target{box-shadow:inset 0 0 0 2px var(--accent);background:var(--soft)}
-.tree-row[aria-selected=true]{background:var(--active);box-shadow:inset 0 0 0 1px var(--line)}
+.tree-row[aria-selected=true]{background:color-mix(in srgb,var(--ink) 9%,transparent)}
 
 .composer.dropping{box-shadow:inset 0 0 0 2px var(--accent)}
 
 /* Conversations and workspace folders */
 .sessions nav{padding:1px 0 8px}
 .session-entry,.workspace-root,.root-heading{display:flex;align-items:center;min-width:0;gap:2px}
-.session-entry,.workspace-root{border-radius:8px;margin-bottom:2px}
+.workspace-root{border-radius:7px;margin-bottom:2px}
 .session-entry:hover,.workspace-root:hover{background:var(--hover)}
-.session-entry .row,.workspace-root .root-open{flex:1;min-width:0;margin:0;background:transparent;gap:8px;padding:5px 2px 5px 10px}
-.session-entry.selected,.workspace-root.selected{background:var(--active);box-shadow:inset 0 0 0 1px var(--line)}
-.session-entry.selected .row,.workspace-root.selected .root-open{color:var(--ink);font-weight:560}
+.workspace-root .root-open{flex:1;min-width:0;margin:0;background:transparent;gap:8px;padding:5px 2px 5px 10px}
+.workspace-root.selected .root-open{color:var(--ink);font-weight:560}
 .session-more,.root-remove,.root-heading button{width:27px;height:27px;border-radius:6px;flex:none;color:var(--muted);margin-right:3px}
 .session-more:hover,.root-remove:hover,.root-heading button:hover{color:var(--ink);background:var(--line)}
 .session-more svg,.root-heading button svg{width:16px;height:16px}
@@ -576,36 +565,27 @@ header{gap:2px;padding:0 6px}
 .session-menu button{justify-content:flex-start;gap:10px;padding:6px 10px;min-height:34px}
 .session-menu svg,.group-heading svg,.workspace-root svg,.session-menu .pinned{width:15px;height:15px}
 .session-menu .danger{border-top:1px solid var(--border);border-radius:0 0 6px 6px}
-.group-heading,.root-heading{width:100%;justify-content:flex-start;padding:7px 5px;gap:6px;color:var(--muted);font-size:12px}
+.group-heading,.root-heading{justify-content:flex-start;color:var(--muted);font-size:12px}
 .group-heading .group-label,.workspace-root .root-open span:not(.icon){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;min-width:0}
-.group-heading .group-label{flex:1}
-.group-heading.current{color:var(--ink);font-weight:590}
-.group-heading[aria-expanded=false] .icon:first-child{transform:rotate(-90deg)}
-.group-heading small{font-size:11px;margin:0 4px;padding:0}
 .group-tools{display:flex;align-items:center;gap:3px}
 .group-heading{min-width:0;flex:1}
-.group-new{width:26px;height:26px;border-radius:6px;color:var(--muted)}
+.group-new{border-radius:6px;color:var(--muted)}
 .group-new svg{width:15px;height:15px}
-.sessions .new,.sessions .search,.workspace-search>.search{border-radius:8px;border:1px solid var(--border);min-height:34px;margin-top:6px}
-.sessions .new{background:var(--card);border-color:var(--line)}
-.sessions .new:hover,.match-tools button:hover{background:var(--active)}
+.workspace-search>.search{border-radius:8px;border:1px solid var(--border);min-height:34px;margin-top:6px}
+.match-tools button:hover{background:var(--active)}
 .match-tools{margin-top:6px}
 .match-tools button{border:1px solid var(--border);border-radius:6px;min-height:30px}
 .match-tools .search-go{background:var(--card)}
-.sessions .session-head{margin:10px 0 5px}
-.session-state{max-width:42%}
 .session-entry:hover:not(.selected){background:color-mix(in srgb,var(--ink) 5%,transparent)}
-.task-group .session-entry .row{padding-left:16px}
-.task-group+.task-group{margin-top:6px}
-.workspace-folders{border-bottom:1px solid var(--border);padding:3px 0 8px;overflow:auto;max-height:25vh;flex:none;scrollbar-width:thin}
+.workspace-folders{margin-top:8px;padding:3px 0 8px;overflow:auto;max-height:25vh;flex:none;scrollbar-width:thin}
 .root-heading{justify-content:space-between;padding:2px 0 4px 6px}
-.root-heading button{border:1px solid var(--line);margin:0}
+.root-heading button{margin:0}
 .workspace-root .root-open{justify-content:flex-start;font-size:13px;min-height:32px}
 .workspace-root .root-remove svg{width:14px;height:14px}
 .workspace-root:not(:hover):not(:focus-within) .root-remove{opacity:.6}
 .all-roots{display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer;margin:6px 0}
 .all-roots input{accent-color:var(--accent)}
-.views button.chosen,.term-tabs button.chosen,.session-head button.chosen,.header-tools button.chosen{box-shadow:inset 0 0 0 1px var(--line);color:var(--ink)}
+.term-tabs button.chosen,.header-tools button.chosen{box-shadow:inset 0 0 0 1px var(--line);color:var(--ink)}
 
 /* Keep mode switching available when the sidebar is folded. */
 .app{--frame:36px;--side-width:min(var(--sidebar,240px),36vw);--header-size:46px}
@@ -617,12 +597,11 @@ header{container-type:inline-size;height:var(--header-size);padding-inline:12px}
 .menu-trigger{font-size:13px;color:var(--mid);height:30px;border-radius:6px;padding:0 10px}
 .menu-trigger:hover,.menu-trigger[aria-expanded=true]{background:var(--hover);color:var(--ink)}
 .menu-trigger[aria-expanded=true]{background:var(--active)}
-#mode-toggle{width:100%;gap:9px;min-height:33px;padding:0 10px;border:1px solid var(--line);font-weight:600;color:var(--ink);border-radius:8px}
-#mode-toggle:not(:hover)[aria-expanded=false]{background:var(--card)}
+#mode-toggle{height:33px;gap:6px;padding:0 8px;color:var(--ink);font-size:18px;letter-spacing:-.035em;font-weight:565}
 #mode-toggle .icon:last-child{color:var(--muted)}
+#mode-toggle .icon svg{width:13px;height:13px}
 .app-menus svg{width:16px;height:16px}
-.mode-group{position:fixed;top:calc(var(--frame) + (var(--header-size) - 34px)/2);left:12px;width:calc(var(--side-width) - 25px)}
-.fold .mode-group{margin-right:7px}
+.mode-group{position:fixed;top:calc(var(--frame) + (var(--header-size) - 33px)/2);left:12px}
 .menu-panel{position:absolute;top:calc(100% + 4px);left:0;display:none;width:max-content;min-width:230px;max-height:calc(100dvh - 60px);overflow-y:auto;scrollbar-width:thin;padding:5px;border-radius:10px;border:1px solid var(--line);background:var(--paper);box-shadow:0 8px 26px #0002,0 2px 6px #0001}
 .dark .menu-panel{background:#282828;box-shadow:0 10px 28px #0005}
 [aria-expanded=true]+.menu-panel{display:block}
@@ -640,7 +619,7 @@ header{container-type:inline-size;height:var(--header-size);padding-inline:12px}
 @container(max-width:720px){
  .menu-trigger{padding-inline:7px}
  .app-menus{padding-right:4px;margin-right:0}
- .branch-name,.quick-open,.commands,.tag{display:none}
+ .branch-name,.tag{display:none}
 }
 @container(max-width:560px){
  .menu-trigger{padding-inline:5px;font-size:12px}
@@ -676,8 +655,7 @@ header{container-type:inline-size;height:var(--header-size);padding-inline:12px}
 }
 main{background:var(--paper);border-top-left-radius:12px;border-left:1px solid var(--border);border-top:1px solid var(--border)}
 .app aside{border-right:none;background:transparent}
-.app.fold header{padding-left:124px}
-.app.fold .mode-group{width:102px}
+.app.fold header{padding-left:108px}
 .fold main{border-radius:0;border-left:none}
 .titlebar .menu-trigger:not(#mode-toggle){height:25px;padding-inline:11px;font-weight:480}
 .titlebar .menu-panel{top:calc(100% + 3px)}
@@ -714,10 +692,61 @@ main{background:var(--paper);border-top-left-radius:12px;border-left:1px solid v
 .response-actions{gap:3px}
 @media(hover:hover){
  article:not(:hover):not(:focus-within):not(:last-child) .response-actions{opacity:0}
- .session-entry:not(:hover):not(:focus-within):not(.selected) .session-more{opacity:0}
 }
 @container(max-width:570px){
  .conversation{max-width:36%}
  .conversation .title{padding-inline:6px}
  .projectbar strong{max-width:90px}
 }
+
+/* The sidebar exposes conversation tools next to the mode name. */
+.history-tools{display:flex;align-items:center;gap:5px;position:absolute;top:calc((var(--header-size) - 29px)/2);right:12px}
+.history-tools button{height:29px;width:29px;border-radius:50%;color:var(--muted)}
+.history-tools button:hover{color:var(--ink)}
+.history-tools :is([aria-pressed=true],[aria-expanded=true]){background:color-mix(in srgb,#3684e4 16%,transparent);color:#2770c2}
+.dark .history-tools :is([aria-pressed=true],[aria-expanded=true]){color:#72b2ff}
+.history-tools svg,.views svg,.sessions .new svg,.sessions .search svg,.archive-back svg{height:15px;width:15px}
+.views{align-items:stretch;flex-direction:column;flex:none;gap:0}
+.views button,.sessions .new,.side-footer .settings,.archive-back{justify-content:flex-start;gap:10px;height:31px;min-height:0;padding:0 8px;border-radius:7px;font-size:13px;font-weight:430;color:var(--ink)}
+.views:not(.panel-icons) button,.sessions .new,.archive-back{width:max-content;max-width:100%}
+.views.panel-icons{flex-direction:row;align-items:center;justify-content:space-between;gap:5px}
+.views.panel-icons button{flex:1;justify-content:center;padding:0;color:var(--mid)}
+.views.panel-icons button[aria-pressed=true]{background:color-mix(in srgb,var(--ink) 9%,transparent);color:var(--ink)}
+.views.panel-icons button span:not(.icon){display:none}
+.sessions>.search{padding:0 3px 0 9px;gap:7px;min-height:32px;margin:6px 0;background:color-mix(in srgb,var(--ink) 6%,transparent);font-size:13px}
+.sessions>.search:focus-within{outline:1px solid var(--line);outline-offset:-1px}
+.sessions>.search button{width:26px;height:26px;flex:none}
+.archive-back{margin-top:6px;font-weight:550}
+.sessions nav{margin-top:17px;scrollbar-color:var(--line) transparent}
+.sessions>.search:not([hidden])~nav,.archive-back:not([hidden])+nav{margin-top:6px}
+.sessions .section-name,.group-heading{color:var(--muted);font-size:13px;font-weight:600}
+.dark .sessions .section-name,.dark .group-heading{color:#a2a2a8}
+.sessions .section-name{padding:5px 8px 4px}
+.session-entry+.section-name{margin-top:14px}
+.session-entry{position:relative;margin:0;border-radius:7px}
+.session-entry.selected,.workspace-root.selected{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.session-entry .row{height:31px;min-height:0;color:var(--ink);font-size:13px;font-weight:400;padding:0 8px;gap:7px}
+.session-entry.selected .row{font-weight:510}
+.row :is(.pinned,.session-state){display:inline-flex;align-items:center;justify-content:center;flex:none}
+.session-entry .row :is(.pinned,.session-state) svg{width:13px;height:13px;color:var(--muted)}
+.session-entry .row .session-state:is([data-state="Needs attention"],[data-state="Interrupted"]) svg{color:#c78a35}
+.session-entry .row .session-state[data-state=Running] svg{color:#498def;animation:turning 1.2s linear infinite}
+@keyframes turning{to{transform:rotate(-360deg)}}
+.unread-dot{width:8px;height:8px}
+.session-more{position:absolute;right:0;top:50%;margin-top:-13px;width:25px;height:26px}
+.session-entry:is(:hover,:focus-within) .row{padding-right:31px}
+@media(hover:hover){.session-entry:not(:hover):not(:focus-within) .session-more{opacity:0}}
+@media(hover:none){.session-entry .row{padding-right:31px}}
+.group-heading{padding:5px 8px;gap:5px}
+.group-heading .group-label{flex:0 1 auto}
+.group-heading .icon svg{width:13px;height:13px}
+.group-heading[aria-expanded=false] .icon{transform:rotate(-90deg)}
+.group-heading:not(:disabled):hover,.dark .group-heading:not(:disabled):hover{color:var(--ink)}
+.group-heading:disabled{opacity:1;background:transparent}
+.group-heading:disabled .icon{display:none}
+.group-new{width:25px;height:25px;margin-right:2px}
+.task-group+.task-group{margin-top:14px}
+.side-footer{justify-content:space-between;padding-top:8px;margin-top:auto}
+.side-footer .plain{color:var(--muted)}
+.compact .views button,.compact .sessions .new,.compact .session-entry .row{height:28px;font-size:12px}
+.compact .sessions nav{margin-top:10px}

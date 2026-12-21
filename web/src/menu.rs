@@ -8,6 +8,7 @@ extern "C" {
 
 pub fn search_sessions(u: Ui) {
     explorer::view_panel(u, "Sessions");
+    u.show_search.set(true);
     request_animation_frame(|| {
         if let Some(s) = document()
             .get_element_by_id("search")
@@ -17,6 +18,19 @@ pub fn search_sessions(u: Ui) {
             s.select();
         }
     })
+}
+
+pub fn close_search(u: Ui) {
+    u.show_search.set(false);
+    if !u.search.get_untracked().is_empty() {
+        u.search.set(String::new());
+        send(Cmd::Search(String::new()));
+    }
+    if let Ok(Some(el)) = document().query_selector(".find-conversations")
+        && let Some(button) = el.dyn_ref::<web_sys::HtmlElement>()
+    {
+        let _ = button.focus();
+    }
 }
 
 pub fn save(u: Ui, all: bool) {
@@ -146,10 +160,9 @@ pub fn bar(u: Ui) -> impl IntoView {
         <div class="app-menus" role="menubar" aria-label="Application">
             <div class="menu-group mode-group">
                 <button class="menu-trigger" id="mode-toggle" title="Switch mode (Ctrl+Tab)" role="menuitem" aria-haspopup="menu" aria-expanded="false">
-                    {move||if code(){icon!("square-terminal").into_any()}else{icon!("message-circle").into_any()}}
                     {move||if code(){"Code"}else{"Chat"}}
                     <i class="on" hidden=move||!running() title="Code activity"></i>
-                    <span class="grow"></span>{icon!("chevron-down")}
+                    {icon!("chevron-down")}
                 </button>
                 <div class="menu-panel" role="menu" aria-label="Switch mode">
                     {mode(0,"Chat",icon!("message-circle").into_any())}
