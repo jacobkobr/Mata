@@ -26,6 +26,7 @@ mod library;
 mod models;
 mod navigator;
 mod search;
+mod sessions;
 mod workspace;
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
@@ -116,6 +117,8 @@ struct Ui {
     collapsed: RwSignal<bool>,
     remember: RwSignal<[Thread; 2]>,
     file_filter: RwSignal<String>,
+    session_target: RwSignal<Option<sessions::Target>>,
+    session_menu: RwSignal<bool>,
     search: RwSignal<String>,
     notice: RwSignal<String>,
     files: RwSignal<bool>,
@@ -304,6 +307,7 @@ impl Ui {
         }
         let mut position = None;
         if next.restore {
+            self.session_menu.set(false);
             if let Some(scroller) = document().get_element_by_id("scroll")
                 && let Some(draft) = composer()
             {
@@ -335,14 +339,18 @@ impl Ui {
             self.picks.set(vec![]);
             if first || self.state.with_untracked(|s| s.epoch != next.epoch) {
                 self.git_visible.set(false);
-                self.right_hidden.set(next.project.is_none());
+                self.right_hidden.set(
+                    next.project.is_none()
+                        || self.right_hidden.get_untracked()
+                            && self.state.with_untracked(|s| s.project.is_some()),
+                );
                 self.find.set(false);
                 self.git_status.set(String::new());
             }
             self.git_decision.set(None);
             if next.mode == 1
                 && next.project.is_some()
-                && self.state.with_untracked(|s| s.project != next.project)
+                && self.state.with_untracked(|s| s.root != next.root)
             {
                 self.files.set(true);
                 self.file_filter.set(String::new())
@@ -483,6 +491,8 @@ fn app() -> impl IntoView {
         collapsed: RwSignal::new(false),
         remember: RwSignal::new([Thread(0); 2]),
         file_filter: RwSignal::new(String::new()),
+        session_target: RwSignal::new(None),
+        session_menu: RwSignal::new(false),
         search: RwSignal::new(String::new()),
         notice: RwSignal::new(String::new()),
         files: RwSignal::new(false),
@@ -526,6 +536,10 @@ fn app() -> impl IntoView {
             x.get_attribute("class")
                 .is_some_and(|s| s.contains("xterm-helper-textarea"))
         }) {
+            return;
+        }
+        if e.key() == "Escape" && u.session_menu.get_untracked() {
+            u.session_menu.set(false);
             return;
         }
         if e.key() == "Escape" && u.space.menu.get_untracked().is_some() {
@@ -577,7 +591,7 @@ fn app() -> impl IntoView {
                 _ if e.code() == "Backquote" && u.mode() == 1 => {
                     e.prevent_default();
                     if e.shift_key() {
-                        u.space.start(u, String::new(), false)
+                        u.space.start(u, None, false)
                     } else {
                         u.space.toggle_terminal(u)
                     }
@@ -723,6 +737,7 @@ fn sidebar(u: Ui) -> impl IntoView {
     <button class="new" on:click=move |_|send(Cmd::New(u.mode()))>{icon!("square-pen")}{move||if code(){"New task"}else{"New chat"}}<span class="grow"></span><kbd>"Ctrl N"</kbd></button>
     <label class="search">{icon!("search")}<input id="search" placeholder="Search" prop:value=move||u.search.get() on:input=move|e|{let s=event_target_value(&e);u.search.set(s.clone());send(Cmd::Search(s))}/><kbd>"Ctrl K"</kbd></label>
     <div class="projects" hidden=move||u.state.with(|s|s.project.is_some())>
+    {move||u.state.with(|s|s.mode==1 && s.project.is_none()&&!s.roots.is_empty()).then(||sessions::roots(u))}
     <button class="new" on:click=move |_|{u.files.set(true);if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Folder)}else{u.notice.set("Save or discard open edits before changing projects.".into())}}>{icon!("folder-open")}"Open folder"</button>
     {move||u.state.with(|s|s.project.clone()).map(|name|view!{<button class="project" on:click=move |_|{u.right_hidden.set(false);u.git_visible.set(false);u.find.set(false);u.files.set(true)}>{icon!("folder")}{name}</button>})}
     <details class="recent-folders" hidden=move||u.state.with(|s|s.recent.is_empty())>
@@ -736,18 +751,7 @@ fn sidebar(u: Ui) -> impl IntoView {
     }).collect_view())}
     </details>
     </div>
-    <div class="section session-head"><button class:selected=move||!u.state.with(|s|s.archive_view) on:click=move |_|send(Cmd::ArchiveView(false))>{move||if code(){"Tasks"}else{"Recent"}}</button>
-    <button class="archived-view" class:chosen=move||u.state.with(|s|s.archive_view) aria-pressed=move||u.state.with(|s|s.archive_view).to_string() on:click=move |_|send(Cmd::ArchiveView(!u.state.with_untracked(|s|s.archive_view)))>"Archived"</button></div>
-    <nav>
-    {move||u.state.with(|s|{let mode=s.mode;let current=s.thread;
-    view!{<div>{s.list.iter().map(|row|{let t=row.thread;let title=&row.title;let text=if title=="Untitled"{if mode==0{"New chat"}else{"New task"}}else{title};
-    let state=if s.running==Some(t){"Running"}else if t==current && s.preview.is_some(){"Review"}else{match row.state.as_str(){"Interrupted"|"Stopped"|"Needs attention"=>&row.state,_=>""}};
-    view!{<button class="row" title=text.to_string() class:selected=t==current on:click=move |_|send(Cmd::Open(mode,t))>
-    {if row.pinned{view!{<span class="pinned" title="Pinned">"★"</span>}.into_any()}else{icon!("message-square").into_any()}}
-    <span class="session-name">{text.to_owned()}</span>{(!state.is_empty()).then(||view!{<span class="session-state">{state.to_owned()}</span>})}</button>}
-    }).collect_view()}{s.list.is_empty().then(||view!{<small>"No results"</small>})}</div>}.into_any()})
-    }
-    </nav>
+    {sessions::list(u)}
     </div>
     <div class="side-footer"><button class="settings" title="Settings" on:click=move |_|u.modal.set("appearance")>{icon!("settings-2")}"Settings"</button>
     <button class="plain" title="Manage models" on:click=move |_|u.modal.set("library")>{icon!("braces")}</button></div>
@@ -915,7 +919,6 @@ fn dialogs(u: Ui) -> impl IntoView {
           "projects"=>explorer::projects(u).into_any(),
           "trash"|"folder-context"=>explorer::confirm(u).into_any(),
           "kill"=>workspace::kill(u).into_any(),
-          "terminal"=>workspace::approval(u).into_any(),
     "library"=>library::panel(u).into_any(),
     "catalog"=>library::catalog(u).into_any(),
        "models"=>models::panel(u).into_any(),
@@ -937,6 +940,7 @@ fn dialogs(u: Ui) -> impl IntoView {
                 <small>{move||if u.state.with(|s|s.service_agent){"The local coding service can search and edit an isolated copy of indexed text files. It cannot run project commands. Review changes before applying them."}else{"Mata can read more project files as needed. Review changes before applying them."}}</small>
                 <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{send(Cmd::Edit(u.thread(),u.port.get_untracked(),u.model.get_untracked(),u.message()));close()}>"Request proposal"</button></footer>
                 }.into_any(),
+                "rename-row"|"delete-row"=>sessions::dialog(u).into_any(),
                 "session"=>view!{
                 <h2>"Session details"</h2><label for="title">"Name"</label>
                 <input id="title" class="box" value=u.state.with_untracked(|s|s.title.clone())/>

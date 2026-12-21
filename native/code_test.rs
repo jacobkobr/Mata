@@ -159,3 +159,67 @@ fn proposed_fix() -> Result<()> {
     fs::remove_dir_all(dir).unwrap();
     Ok(())
 }
+
+#[test]
+fn persistent_workspace_session_boundaries() -> Result<()> {
+    use mata_shared::WorkspaceAction as Root;
+    let temp = tempfile::Builder::new()
+        .prefix("workspace-")
+        .tempdir()
+        .unwrap();
+    let left = temp.path().join("Left");
+    let right = temp.path().join("Other project");
+    let path = temp.path().join("profile.db");
+    let db = path.to_str().unwrap();
+    for dir in [&left, &right] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("data.txt"), dir.to_string_lossy().as_bytes()).unwrap();
+    }
+    let mut e = Engine::new(Db::open(db)?)?;
+    let chat = e.view.thread;
+    e.add_folders(vec![left.clone(), right.clone(), left.clone()])?;
+    let first = e.view.thread;
+    e.act(Action::Draft(first, "unsent".into()))?;
+    assert_eq!(e.view.roots.len(), 2);
+    assert!(
+        e.workspace(Root::Select(temp.path().to_string_lossy().into()))
+            .is_err()
+    );
+    e.workspace(Root::NewTask(right.to_string_lossy().into()))?;
+    let second = e.view.thread;
+    assert_ne!(first, second);
+    assert!(e.view.draft.is_empty());
+    e.act(Action::Rename(first, "Background task".into()))?;
+    e.act(Action::Mark(first, true, false))?;
+    assert_eq!(e.view.thread, second);
+    assert!(e.act(Action::Delete(chat)).is_err());
+    assert!(
+        e.workspace(Root::Jump(
+            left.to_string_lossy().into(),
+            "data.txt".into(),
+            1
+        ))
+        .is_err()
+    );
+    drop(e);
+    let mut e = Engine::new(Db::open(db)?)?;
+    e.open(1, Thread(0))?;
+    assert_eq!(e.view.roots.len(), 2);
+    assert!(
+        e.view
+            .list
+            .iter()
+            .any(|r| r.thread == first && r.pinned && r.title == "Background task")
+    );
+    e.act(Action::Open(1, first))?;
+    assert_eq!(e.view.draft, "unsent");
+    assert_eq!(e.view.root, left.to_string_lossy());
+    e.workspace(Root::Remove(right.to_string_lossy().into()))?;
+    assert!(
+        e.workspace(Root::Select(right.to_string_lossy().into()))
+            .is_err()
+    );
+    assert!(right.join("data.txt").is_file());
+    assert!(e.view.list.iter().any(|r| r.thread == second));
+    Ok(())
+}

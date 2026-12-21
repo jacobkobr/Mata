@@ -2,8 +2,9 @@
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
 pub struct Thread(pub i64);
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    pub project: String,
     pub thread: Thread,
     pub title: String,
     pub pinned: bool,
@@ -29,6 +30,7 @@ pub enum Command {
     Side(u32, Option<String>),
     Files(u32, FileAction),
     CloseProject(u32),
+    Workspace(u32, WorkspaceAction),
     Terminal(TermInput),
     Catalog(CatalogAction),
     Library(LibraryAction),
@@ -108,6 +110,7 @@ pub struct View {
     pub mode: i32,
     pub thread: Thread,
     pub list: Vec<Session>,
+    pub roots: Vec<String>,
     pub recent: Vec<(Thread, String, usize)>,
     pub archived: bool,
     pub pinned: bool,
@@ -146,6 +149,8 @@ pub struct DiffFile {
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct SearchSpec {
+    #[serde(default)]
+    pub workspace: bool,
     pub query: String,
     pub case_sensitive: bool,
     pub word: bool,
@@ -156,6 +161,7 @@ pub struct SearchSpec {
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Hit {
+    pub root: String,
     pub path: String,
     pub line: usize,
     pub text: String,
@@ -366,4 +372,13 @@ pub struct DisplaySettings {
     pub size: i32,
     pub compact: bool,
     pub still: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum WorkspaceAction {
+    AddFolders,
+    NewTask(String),
+    Select(String),
+    Remove(String),
+    Jump(String, String, usize),
 }

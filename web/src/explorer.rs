@@ -305,7 +305,7 @@ fn menu(u: Ui, x: i32, y: i32) -> impl IntoView {
     <button hidden=is_dir on:click=move |_|{dismiss();w.only_agent.set(false);w.editing.set(true);send(Cmd::Side(u.state.with_untracked(|s|s.epoch),Some(p())));request_animation_frame(move||w.render(u,0))}>"Open to Side"</button>
     <button hidden=!is_dir on:click=move |_|name(u,"New file")>"New File"</button>
     <button hidden=!is_dir on:click=move |_|name(u,"New folder")>"New Folder"</button>
-    <button on:click=move |_|{dismiss();w.start(u,directory(u),false)}>"Open in Integrated Terminal"</button>
+    <button on:click=move |_|{dismiss();w.start(u,Some(directory(u)),false)}>"Open in Integrated Terminal"</button>
     <button on:click=move |_|act(u,Op::Reveal(p()))>"Reveal in File Manager"</button>
     <button hidden=root on:click=move |_|{dismiss();if is_dir{u.modal.set("folder-context")}else{act(u,Op::Context(p()))}}>"Add to Agent Context"</button>
     <button hidden=!is_dir||root on:click=move |_|{dismiss();w.folder.set(p());view_panel(u,"Search");request_animation_frame(move||if let Some(i)=document().get_element_by_id("grep").and_then(|v|v.dyn_into::<HtmlInputElement>().ok()){let _=i.focus();})}>"Find in Folder"</button>
@@ -360,6 +360,7 @@ pub fn confirm(u: Ui) -> impl IntoView {
 pub fn tree(u: Ui) -> impl IntoView {
     let w = u.space;
     view! {<div class="tree-wrap">
+    {sessions::roots(u)}
     <div class="tree-head"><strong>"Explorer"</strong><div class="grow"></div>
     <button title="New File" on:click=move |_|name(u,"New file")>{icon!("square-pen")}</button>
     <button title="New Folder" on:click=move |_|name(u,"New folder")>{icon!("folder-open")}</button>
@@ -394,6 +395,7 @@ pub fn browse(u: Ui) {
 pub fn projects(u: Ui) -> impl IntoView {
     let room = u.space.dirty.with_untracked(Vec::is_empty);
     view! {<h2>"Projects"</h2>
+    {sessions::roots(u)}
     <p class="destination">{u.state.with_untracked(|s|s.root.clone())}</p>
     <div class="gitbuttons">
     <button class="primary" disabled=!room on:click=move |_|browse(u)>{icon!("folder-open")}"Open Folder"</button>

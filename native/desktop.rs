@@ -23,6 +23,7 @@ fn translate(cmd: Command) -> Action {
         Save(t, edits) => Action::Save(t, edits),
         Side(e, path) => Action::Side(e, path),
         Files(epoch, op) => Action::Files(epoch, op),
+        Workspace(epoch, op) => Action::Workspace(epoch, op),
         CloseProject(epoch) => Action::CloseProject(epoch),
         Terminal(op) => Action::Terminal(op),
         Catalog(op) => Action::Catalog(op),

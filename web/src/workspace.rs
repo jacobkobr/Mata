@@ -44,7 +44,7 @@ pub(super) struct Workspace {
     pub full: RwSignal<bool>,
     pub active: RwSignal<u32>,
     pub other: RwSignal<u32>,
-    pub cwd: RwSignal<String>,
+    pub shell_menu: RwSignal<bool>,
     pub split: RwSignal<bool>,
     pub zoom: RwSignal<bool>,
     pub selected: RwSignal<String>,
@@ -74,7 +74,7 @@ impl Workspace {
             full: RwSignal::new(false),
             active: RwSignal::new(0),
             other: RwSignal::new(0),
-            cwd: RwSignal::new(String::new()),
+            shell_menu: RwSignal::new(false),
             split: RwSignal::new(false),
             zoom: RwSignal::new(false),
             selected: RwSignal::new(String::new()),
@@ -140,6 +140,9 @@ impl Workspace {
                 old.terminals != s.terminals || old.epoch != s.epoch || old.mode != s.mode,
             )
         });
+        if reset || s.mode != 1 {
+            self.shell_menu.set(false);
+        }
         if reset {
             self.selected.set(String::new());
             self.folder.set(String::new());
@@ -255,6 +258,11 @@ impl Workspace {
                     self.console.set(true);
                     u.drawer.set(false);
                     new = true;
+                    request_animation_frame(|| {
+                        if let Ok(Some(tab)) = document().query_selector(".term-tabs .chosen") {
+                            tab.scroll_into_view_with_bool(false)
+                        }
+                    });
                 }
             }
             let ids = s
@@ -339,6 +347,7 @@ impl Workspace {
         }
     }
     pub fn toggle_terminal(self, u: Ui) {
+        self.shell_menu.set(false);
         if u.state
             .with_untracked(|s| s.terminals.iter().any(|t| t.root == s.root))
         {
@@ -350,24 +359,50 @@ impl Workspace {
                 self.console.get_untracked(),
             )
         } else {
-            self.start(u, String::new(), false)
+            self.start(u, None, false)
         }
     }
-    pub fn start(self, u: Ui, dir: String, split: bool) {
-        self.cwd.set(dir);
+    pub fn start(self, u: Ui, folder: Option<String>, split: bool) {
+        self.launch(u, folder, None, split);
+    }
+    fn launch(self, u: Ui, folder: Option<String>, profile: Option<String>, split: bool) {
+        self.shell_menu.set(false);
+        let (dir, profile) = u.state.with_untracked(|s| {
+            let current = s
+                .terminals
+                .iter()
+                .find(|t| t.root == s.root && t.id == self.active.get_untracked());
+            let dir = folder
+                .or_else(|| current.map(|t| t.dir.clone()))
+                .unwrap_or_default();
+            let shell = profile
+                .or_else(|| current.map(|t| t.profile.clone()))
+                .or_else(|| storage()?.get_item("shell").ok().flatten())
+                .filter(|p| s.shells.contains(p))
+                .or_else(|| s.shells.first().cloned());
+            (dir, shell)
+        });
+        let Some(profile) = profile else {
+            u.notice.set("No supported shell is installed.".into());
+            return;
+        };
         self.split.set(split);
-        u.modal.set("terminal")
+        send(Cmd::Terminal(Shell::Start(u.thread(), dir, profile)));
     }
 }
 pub(super) fn editor(u: Ui) -> impl IntoView {
     let w = u.space;
     view! {<section class="editor">
     <div class="tabs editor-tabs">
-    {move||w.tabs.get().into_iter().map(|name|{
-    let tab=name.clone();let target=name.clone();let selected=name.clone();
-    view!{<button title=format!("Open {tab}") class:selected=move||u.state.with(|s|s.file.as_ref().is_some_and(|f|f.0==selected)) on:click=move |_|send(Cmd::Read(target.clone()))>
-    {move||if w.dirty.with(|paths|paths.contains(&name)){"● "}else{""}}{tab.rsplit('/').next().unwrap_or_default().to_owned()}
-    </button>}}).collect_view()}
+    {move||w.tabs.with(|tabs|tabs.iter().map(|path|{
+    let tab=path.clone();let target=tab.clone();let selected=tab.clone();let name=tab.clone();
+    let current=move||u.state.with(|s|s.file.as_ref().is_some_and(|f|f.0==selected));
+    let leaf=sessions::label(&tab).to_owned();
+    let duplicate=tabs.iter().any(|other|other!=path && sessions::label(other)==leaf);
+    let folder=tab.rsplit_once('/').map(|(dir,_)|dir.to_owned()).unwrap_or_else(||u.state.with_untracked(|s|s.project.clone().unwrap_or_default()));
+    view!{<button title=format!("Open {tab}") class:selected=current.clone() aria-pressed=move||current().to_string() on:click=move |_|send(Cmd::Read(target.clone()))>
+    <span>{move||if w.dirty.with(|paths|paths.contains(&name)){"● "}else{""}}{leaf}</span>{duplicate.then(||view!{<small>{folder}</small>})}
+    </button>}}).collect_view())}
     </div>
     <div class="edit-panes">
     <div class="edit-pane">
@@ -438,11 +473,8 @@ pub(super) fn console(u: Ui) -> impl IntoView {
             }>{icon!("square-terminal")}{name}</button>}
         }).collect_view())}
         </div>
-        <button title="New terminal" on:click=move |_|w.start(u,String::new(),false)>{icon!("plus")}</button>
-        <button title="Split terminal" on:click=move |_|{
-            let dir=u.state.with_untracked(|s|s.terminals.iter().find(|t|t.id==w.active.get_untracked()).map(|t|t.dir.clone()).unwrap_or_default());
-            w.start(u,dir,true)
-        }>{icon!("columns-2")}</button>
+        {launcher(u)}
+        <button title="Split terminal" on:click=move |_|w.start(u,None,true)>{icon!("columns-2")}</button>
         <button title="Clear scrollback" on:click=move |_|clear(w.active.get_untracked())>{icon!("text-select")}</button>
         <button title="Maximize terminal" on:click=move |_|w.zoom.update(|v|*v = !*v)>{icon!("monitor")}</button>
         <button title="Hide terminal" on:click=move |_|w.console.set(false)>{icon!("chevron-down")}</button>
@@ -455,29 +487,106 @@ pub(super) fn kill(u: Ui) -> impl IntoView {
     view! {<h2>{format!("End terminal {id}?")}</h2><p>"This closes the shell and interrupts its running commands. Hide the panel to keep them running."</p>
     <footer><button on:click=move |_|u.modal.set("")>"Cancel"</button><button class="primary confirm-kill" on:click=move |_|{send(Cmd::Terminal(Shell::Close(id)));u.modal.set("")}>"End terminal"</button></footer>}
 }
-pub(super) fn approval(u: Ui) -> impl IntoView {
-    let dir = u.space.cwd.get_untracked();
-    let profiles = u.state.with_untracked(|s| s.shells.clone());
-    let default = storage()
-        .and_then(|s| s.get_item("shell").ok().flatten())
-        .filter(|s| profiles.contains(s))
-        .or_else(|| profiles.first().cloned())
-        .unwrap_or_default();
-    let choice = RwSignal::new(default);
-    let title = if u.space.split.get_untracked() {
-        "Split terminal"
-    } else {
-        "New terminal"
+fn focus_shell(selector: &str) {
+    if let Ok(Some(el)) = document().query_selector(selector)
+        && let Some(button) = el.dyn_ref::<web_sys::HtmlElement>()
+    {
+        let _ = button.focus();
+    }
+}
+
+fn launcher(u: Ui) -> impl IntoView {
+    let w = u.space;
+    let menu = w.shell_menu;
+    let profiles = Memo::new(move |_| u.state.with(|s| s.shells.clone()));
+    let current = Memo::new(move |_| {
+        u.state.with(|s| {
+            s.terminals
+                .iter()
+                .find(|t| t.root == s.root && t.id == w.active.get())
+                .map(|t| t.profile.clone())
+                .unwrap_or_default()
+        })
+    });
+    let open = move |last: bool| {
+        menu.set(true);
+        request_animation_frame(move || {
+            if menu.get_untracked() {
+                focus_shell(if last {
+                    "#shell-menu button:last-child"
+                } else {
+                    "#shell-menu button:first-child"
+                })
+            }
+        });
     };
-    view! {<h2>{title}</h2><p class="destination">{format!("{}\\{}",u.state.with_untracked(|s|s.root.clone()),dir)}</p>
-    <label for="profile">"Shell profile"</label>
-    <select id="profile" class="box" on:change=move|e|choice.set(event_target_value(&e))>
-    {profiles.iter().map(|name|view!{<option selected=choice.get_untracked()==*name>{name.clone()}</option>}).collect_view()}</select>
-    <p>"Commands run with your account permissions. The agent cannot type into this terminal."</p>
-    {profiles.is_empty().then_some("No supported shell is installed.")}
-    <footer><button on:click=move |_|u.modal.set("")>"Cancel"</button><button class="primary start-pty" disabled=profiles.is_empty() on:click=move |_|{
-        let profile=choice.get_untracked();
-        if let Some(store)=storage(){let _=store.set_item("shell",&profile);}
-        u.modal.set("");send(Cmd::Terminal(Shell::Start(u.thread(),dir.clone(),profile)))
-    }>"Start terminal"</button></footer>}
+    let _outside = window_event_listener(ev::pointerdown, move |e| {
+        if menu.get_untracked()
+            && !e
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .is_some_and(|el| el.closest(".shell-picker").ok().flatten().is_some())
+        {
+            menu.set(false)
+        }
+    });
+    let keys = move |e: web_sys::KeyboardEvent| {
+        let key = e.key();
+        if !menu.get_untracked() {
+            if matches!(key.as_str(), "ArrowDown" | "ArrowUp") {
+                e.prevent_default();
+                open(key == "ArrowUp");
+            }
+            return;
+        }
+        let Some(item) = document().active_element() else {
+            return;
+        };
+        let next = match key.as_str() {
+            "Escape" | "Tab" => {
+                menu.set(false);
+                focus_shell("#shell-toggle");
+                e.stop_propagation();
+                if key == "Escape" {
+                    e.prevent_default()
+                }
+                return;
+            }
+            "ArrowUp" => item.previous_element_sibling(),
+            "ArrowDown" => item.next_element_sibling(),
+            "Home" | "End" => None,
+            _ => return,
+        };
+        e.prevent_default();
+        if let Some(button) = next.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = button.focus();
+        } else {
+            focus_shell(if matches!(key.as_str(), "ArrowUp" | "End") {
+                "#shell-menu button:last-child"
+            } else {
+                "#shell-menu button:first-child"
+            })
+        }
+    };
+    view! {
+        <div class="terminal-launcher">
+            <button title="New terminal" aria-label="New terminal" on:click=move |_|w.start(u,None,false)>{icon!("plus")}</button>
+            <div class="shell-picker" on:keydown=keys>
+                <button id="shell-toggle" title="Choose terminal profile" aria-label="Choose terminal profile" aria-haspopup="menu"
+                    aria-controls="shell-menu" aria-expanded=move||menu.get().to_string()
+                    on:click=move |_|if menu.get_untracked(){menu.set(false)}else{open(false)}>{icon!("chevron-down")}</button>
+                <div id="shell-menu" role="menu" aria-label="New terminal" hidden=move||!menu.get()>
+                    {move||profiles.get().into_iter().map(|name|{
+                        let chosen=name.clone();
+                        let profile=name.clone();
+                        view!{<button role="menuitem" tabindex="-1" on:click=move |_|{
+                            if let Some(store)=storage(){let _=store.set_item("shell",&profile);}
+                            w.launch(u,None,Some(profile.clone()),false)
+                        }>{icon!("square-terminal")}{name}<span class="grow"></span>
+                        <span hidden=move||current.get()!=chosen>{icon!("check")}</span></button>}
+                    }).collect_view()}
+                </div>
+            </div>
+        </div>
+    }
 }

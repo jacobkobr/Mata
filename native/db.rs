@@ -82,6 +82,7 @@ impl Db {
         if v[0][0] != "5" {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
         }
+        db.sql("CREATE TABLE IF NOT EXISTS workspace_roots(path TEXT PRIMARY KEY COLLATE NOCASE)")?;
         db.sql("CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS turns_thread_id ON turns(thread,id);
@@ -153,7 +154,15 @@ impl Db {
         project: &str,
         archived: bool,
     ) -> Result<Rows> {
-        let scope = q(project);
+        let scope = if mode == 1 {
+            // Include the current folder, open roots and recently used projects.
+            format!(
+                "(project={} OR project IN (SELECT path FROM workspace_roots) OR project IN (SELECT project FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode=1 AND project!='' GROUP BY project ORDER BY max(seen) DESC,max(id) DESC LIMIT 13))",
+                q(project)
+            )
+        } else {
+            "project=''".into()
+        };
         let filter = if query.trim().is_empty() {
             String::new()
         } else {
@@ -165,9 +174,10 @@ impl Db {
         };
         self.sql(&format!(
             "SELECT id,title,coalesce(pinned,0),
-                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),'')
-             FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND project={scope}
-             AND coalesce(archived,0)={archived}{filter} ORDER BY coalesce(pinned,0) DESC,coalesce(seen,0) DESC,id DESC LIMIT 200"
+                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),''),project
+             FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND {scope}
+             AND coalesce(archived,0)={archived}{filter}
+             ORDER BY project={} DESC,coalesce(pinned,0) DESC,coalesce(seen,0) DESC,id DESC LIMIT 500",q(project)
         ))
     }
 }

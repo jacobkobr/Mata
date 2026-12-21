@@ -136,8 +136,19 @@ window.mataTermOpen=id=>{
    if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='v')return false
    return true
  })
- const observer=new ResizeObserver(()=>{if(parent.clientWidth&&parent.clientHeight)fit.fit()})
+ // The bundled font can replace the initial fallback after the first fit.
+ // That changes xterm's cell metrics even when the enclosing pane hasn't moved.
+ let frame=0
+ const observer=new ResizeObserver(()=>{
+   if(frame)return
+   frame=requestAnimationFrame(()=>{
+     frame=0
+     if(parent.isConnected&&parent.clientWidth&&parent.clientHeight)fit.fit()
+   })
+ })
  observer.observe(parent)
+ const screen=parent.querySelector('.xterm-screen')
+ if(screen)observer.observe(screen)
  consoles.set(id,{term,parent,observer})
 }
 window.mataTermLayout=(id,other,focus)=>{

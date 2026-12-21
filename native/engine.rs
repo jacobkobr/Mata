@@ -24,6 +24,7 @@ pub enum Action {
     Side(u32, Option<String>),
     Files(u32, mata_shared::FileAction),
     CloseProject(u32),
+    Workspace(u32, mata_shared::WorkspaceAction),
     Terminal(mata_shared::TermInput),
     Catalog(mata_shared::CatalogAction),
     Library(mata_shared::LibraryAction),
@@ -164,10 +165,17 @@ impl Engine {
         String::new()
     }
     fn mount(&mut self, dir: std::path::PathBuf) -> Result<()> {
+        self.mount_thread(dir, Thread(0))
+    }
+    fn mount_thread(&mut self, dir: std::path::PathBuf, t: Thread) -> Result<()> {
         if self.git.is_some() || self.checks.run.is_some() || self.active.is_some() {
             return Err("Finish the running work or pending review first.".into());
         }
         let project = crate::project::Project::open(dir)?;
+        self.db.sql(&format!(
+            "INSERT OR IGNORE INTO workspace_roots VALUES({})",
+            q(&project.root.to_string_lossy())
+        ))?;
         self.view.epoch += 1;
         self.search = None;
         self.view.searching = false;
@@ -185,7 +193,7 @@ impl Engine {
         self.view.status = "Read only".into();
         self.checks.pending = None;
         self.view.output = None;
-        self.open(1, Thread(0))
+        self.open(1, t)
     }
     fn refresh_file(&mut self) {
         if let Some(project) = &self.project {
@@ -302,13 +310,20 @@ impl Engine {
             .map(|r| {
                 Ok(mata_shared::Session {
                     thread: Thread(id(&r[0])?),
+                    project: r[4].clone(),
                     title: r[1].clone(),
                     pinned: r[2] == "1",
                     state: r[3].clone(),
                 })
             })
             .collect::<Result<_>>()?;
-        if v.mode == 1 && v.restore {
+        if v.mode == 1 {
+            v.roots = self
+                .db
+                .sql("SELECT path FROM workspace_roots ORDER BY rowid")?
+                .into_iter()
+                .map(|mut r| r.remove(0))
+                .collect();
             v.recent=self.db.sql(&format!("SELECT max(id),project,count(*) FROM threads LEFT JOIN marks ON marks.thread=threads.id
                 WHERE mode=1 AND project!='' AND project!={} GROUP BY project ORDER BY max(seen) DESC,max(id) DESC LIMIT 12",q(&scope)))?.into_iter()
                 .map(|r|Ok((Thread(id(&r[0])?),r[1].clone(),r[2].parse().unwrap_or_default()))).collect::<Result<_>>()?;
@@ -745,6 +760,107 @@ impl Engine {
             t.0
         ))?[0][0])?))
     }
+    fn visible_session(&self, t: Thread) -> Result<()> {
+        if self.view.thread == t || self.view.list.iter().any(|row| row.thread == t) {
+            Ok(())
+        } else {
+            Err("Refresh the session list.".into())
+        }
+    }
+    fn can_remove_session(&self, t: Thread) -> Result<()> {
+        if self.owner()? == t
+            || (self.checks.owner == t
+                && (self.checks.run.is_some() || self.checks.pending.is_some()))
+            || !load_task(&self.db, t)?.changes.files.is_empty()
+        {
+            return Err(
+                "Finish running work and review edits before archiving or deleting.".into(),
+            );
+        }
+        Ok(())
+    }
+    fn workspace(&mut self, op: mata_shared::WorkspaceAction) -> Result<()> {
+        use mata_shared::WorkspaceAction::*;
+        let member = |root: &String| self.view.roots.contains(root);
+        match op {
+            AddFolders => {
+                if let Some(dirs) = rfd::FileDialog::new()
+                    .set_title("Add folders to workspace")
+                    .pick_folders()
+                {
+                    self.add_folders(dirs)?;
+                }
+            }
+            NewTask(root)
+                if member(&root) || self.view.recent.iter().any(|(_, r, _)| r == &root) =>
+            {
+                if self.view.root != root {
+                    self.mount(root.into())?;
+                    if self.view.title == "Untitled"
+                        && self.view.draft.is_empty()
+                        && self.view.messages.is_empty()
+                    {
+                        return Ok(());
+                    }
+                }
+                self.create(1)?;
+            }
+            Select(root) if member(&root) => self.mount(root.into())?,
+            Remove(root) if member(&root) => {
+                if self.view.root == root {
+                    self.act(Action::CloseProject(self.view.epoch))?;
+                } else {
+                    self.db.sql(&format!(
+                        "DELETE FROM workspace_roots WHERE path={}",
+                        q(&root)
+                    ))?;
+                    self.search = None;
+                    self.view.searching = false;
+                    self.view.matches.clear();
+                    self.view.search_result.clear();
+                    self.refresh()?;
+                }
+            }
+            Jump(root, path, line)
+                if member(&root)
+                    && self
+                        .view
+                        .matches
+                        .iter()
+                        .any(|h| h.root == root && h.path == path && h.line == line) =>
+            {
+                if self.view.root != root {
+                    self.mount(root.into())?;
+                }
+                self.act(Action::Jump(path, line))?;
+            }
+            _ => return Err("This folder or match is no longer in the workspace.".into()),
+        }
+        Ok(())
+    }
+    fn add_folders(&mut self, dirs: Vec<std::path::PathBuf>) -> Result<()> {
+        let mut sql = String::new();
+        for dir in &dirs {
+            crate::project::Project::validate(dir)?;
+            sql.push_str(&format!(
+                "INSERT OR IGNORE INTO workspace_roots VALUES({});",
+                q(&dir.to_string_lossy())
+            ));
+        }
+        if let Some(first) = dirs.first() {
+            self.db
+                .sql(&format!("BEGIN;{sql}COMMIT"))
+                .inspect_err(|_| {
+                    let _ = self.db.sql("ROLLBACK");
+                })?;
+            if self.project.is_none() {
+                self.mount(first.clone())?
+            } else {
+                self.refresh()?
+            }
+        }
+        Ok(())
+    }
     fn act(&mut self, action: Action) -> Result<bool> {
         let current = self.view.thread;
         match action {
@@ -882,7 +998,12 @@ impl Engine {
                     self.view.search_spec = spec.clone();
                     self.view.searching = true;
                     self.view.search_result = "Searching…".into();
-                    self.search = Some(crate::search::Job::new(epoch, p.clone(), spec));
+                    self.search = Some(crate::search::Job::new(
+                        epoch,
+                        p.clone(),
+                        spec,
+                        self.view.roots.clone(),
+                    ));
                 }
             }
             Action::Jump(path, n) if self.view.mode == 1 => {
@@ -925,6 +1046,25 @@ impl Engine {
                 }
                 return Ok(false);
             }
+            Action::Open(1, t)
+                if self.view.mode == 1
+                    && t.0 != 0
+                    && self
+                        .view
+                        .list
+                        .iter()
+                        .any(|s| s.thread == t && s.project != self.view.root) =>
+            {
+                let path = self
+                    .view
+                    .list
+                    .iter()
+                    .find(|r| r.thread == t)
+                    .unwrap()
+                    .project
+                    .clone();
+                self.mount_thread(path.into(), t)?;
+            }
             Action::Open(m, t) => self.open(m, t)?,
             Action::New(m) => self.create(m)?,
             Action::Search(s) => {
@@ -941,6 +1081,14 @@ impl Engine {
             }
             Action::ArchiveView(archived) => {
                 self.view.archive_view = archived;
+                self.refresh()?;
+            }
+            Action::Mark(t, pin, archive) if t != current => {
+                self.visible_session(t)?;
+                if archive && !self.view.archive_view {
+                    self.can_remove_session(t)?;
+                }
+                self.db.sql(&format!("INSERT INTO marks(thread,pinned,archived) VALUES({},{pin},{archive}) ON CONFLICT(thread) DO UPDATE SET pinned=excluded.pinned,archived=excluded.archived",t.0))?;
                 self.refresh()?;
             }
             Action::Mark(t, pin, archive) if t == current => {
@@ -983,6 +1131,7 @@ impl Engine {
                 self.mount(path.into())?;
             }
             Action::Rename(t, title) => {
+                self.visible_session(t)?;
                 if !title.trim().is_empty() {
                     self.db.sql(&format!(
                         "UPDATE threads SET title={} WHERE id={}",
@@ -993,15 +1142,15 @@ impl Engine {
                 }
             }
             Action::Delete(t) => {
-                if self.view.preview.is_some() {
-                    return Err("Decide on your edit first".into());
-                }
-                if self.owner()? == t {
-                    return Err("Stop generation before deleting".into());
-                }
+                self.visible_session(t)?;
+                self.can_remove_session(t)?;
                 self.db
                     .sql(&format!("DELETE FROM threads WHERE id={}", t.0))?;
-                self.open(self.view.mode, Thread(0))?
+                if t == current {
+                    self.open(self.view.mode, Thread(0))?
+                } else {
+                    self.refresh()?
+                }
             }
             Action::Candidate(t, id, i, op) if t == current && self.view.mode == 0 => {
                 self.candidate(id, i, op)?
@@ -1067,7 +1216,17 @@ impl Engine {
                 self.open(self.view.mode, next)?;
                 self.view.status = "Branched here · original preserved".into();
             }
+            Action::Workspace(epoch, op) if epoch == self.view.epoch && self.view.mode == 1 => {
+                self.workspace(op)?
+            }
             Action::CloseProject(epoch) if epoch == self.view.epoch && self.view.mode == 1 => {
+                if self.git.is_some() || self.checks.run.is_some() || self.active.is_some() {
+                    return Err("Finish running work first.".into());
+                }
+                self.db.sql(&format!(
+                    "DELETE FROM workspace_roots WHERE path={}",
+                    q(&self.view.root)
+                ))?;
                 self.project = None;
                 self.view.epoch += 1;
                 self.search = None;
@@ -1561,14 +1720,14 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
         }
     };
     let mut args = std::env::args_os().skip(1);
-    let dir = if args.next().as_deref() == Some(std::ffi::OsStr::new("--project")) {
-        args.next()
+    let folders = if args.next().as_deref() == Some(std::ffi::OsStr::new("--project")) {
+        args.map(std::path::PathBuf::from).collect()
     } else {
         std::env::var_os("MATA_PROJECT")
+            .map(|paths| std::env::split_paths(&paths).collect())
+            .unwrap_or_default()
     };
-    if let Some(dir) = dir
-        && let Err(s) = e.mount(dir.into())
-    {
+    if let Err(s) = e.add_folders(folders) {
         e.view.status = s;
     }
     let mut changed = true;

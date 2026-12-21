@@ -35,18 +35,22 @@ fn permitted(path: &Path) -> bool {
         })
 }
 impl Project {
-    pub fn open(root: PathBuf) -> Result<Self> {
+    pub fn validate(root: &Path) -> Result<()> {
         if !root.is_absolute()
             || root.to_string_lossy().starts_with('\\')
             || root.ancestors().any(|p| {
                 p.symlink_metadata()
                     .map_or(true, |m| m.file_attributes() & 0x400 != 0)
             })
-            || !permitted(&root)
+            || !permitted(root)
             || !root.is_dir()
         {
             return Err("Select a regular local project directory".into());
         }
+        Ok(())
+    }
+    pub fn open(root: PathBuf) -> Result<Self> {
+        Self::validate(&root)?;
         let name = root
             .file_name()
             .unwrap_or_default()
@@ -172,6 +176,7 @@ impl Project {
                     let pos = m.start();
                     let start = s.floor_char_boundary(pos.saturating_sub(54).min(s.len()));
                     hits.push(mata_shared::Hit {
+                        root: String::new(),
                         path: path.clone(),
                         line: i + 1,
                         text: s[start..].trim().chars().take(170).collect(),

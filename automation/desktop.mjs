@@ -20,7 +20,8 @@ if(service){
 const measuring=process.argv.includes('--measure')
 const terminalTest=process.argv.includes('--terminals')
 const workspaceTest=process.argv.includes('--workspace')
-const coding=demo||terminalTest||workspaceTest||process.argv.includes('--code')||gitTest||measuring
+const rootsTest=process.argv.includes('--folders')
+const coding=rootsTest||demo||terminalTest||workspaceTest||process.argv.includes('--code')||gitTest||measuring
 const root=resolve(profile,'pigment')
 const line='pub fn double(n: i32) -> i32 { n + 2 }'
 const fixed='pub fn double(n: i32) -> i32 { n * 2 }'
@@ -40,7 +41,13 @@ if(coding){
  await writeFile(resolve(root,'notes.txt'),'dirty')
  await writeFile(resolve(root,'untracked.txt'),'untouched')
 }
-const desktopEnv={...process.env,MATA_PROFILE:profile,...(coding?{MATA_PROJECT:root}:{}),WEBVIEW2_USER_DATA_FOLDER:resolve(profile,'webview')}
+const sibling=resolve(profile,'Second folder')
+if(rootsTest){
+ await mkdir(resolve(sibling,'src'),{recursive:true})
+ await writeFile(resolve(sibling,'src/lib.rs'),'// other folder\n// shared marker\n')
+ await writeFile(resolve(root,'lib.rs'),'// shared marker\n')
+}
+const desktopEnv={...process.env,MATA_PROFILE:profile,...(coding?{MATA_PROJECT:rootsTest?[root,sibling].join(';'):root}:{}),WEBVIEW2_USER_DATA_FOLDER:resolve(profile,'webview')}
 if(demo){
  // Run the same failing project manually, with no browser driver or test actions.
  console.log('Disposable project',root)
@@ -106,7 +113,6 @@ try{
  const b=readHost(),wall=(performance.now()-start)/1000
  console.log(JSON.stringify({profile,startup,idleCPUCorePercent:100*(b.cpu-a.cpu)/wall,treeCPUCorePercent:100*(b.sumCPU-a.sumCPU)/wall,idle:b,wall}))
  await app.$('.terminal-open').click()
- await app.$('.start-pty').click()
  await app.$('.xterm').waitForDisplayed()
  await wait(1500)
  await app.$('.xterm').click()
@@ -254,7 +260,87 @@ try{
  await capture(expected.toLowerCase())
  }
  await waitFor('.projectbar')
- if(terminalTest){
+ if(rootsTest){
+ const selected=async title=>app.waitUntil(async()=> (await app.$('.projectbar strong').getText())===title)
+ const row=name=>'nav .session-entry:has([title="'+name+'"])'
+ const rename=async name=>{
+    await click('.session-menu button:first-child')
+    await waitFor('#rename-row')
+    await app.$('#rename-row').setValue(name)
+    await app.keys('Enter')
+    await waitFor(row(name))
+ }
+ const menu=async name=>{
+    await click(row(name)+' .session-more')
+    await waitFor('.session-menu')
+ }
+ await waitFor('.workspace-root')
+ assert.equal((await app.$$('.tree-wrap .root-open')).length,2)
+ await click('.tree-row[title="lib.rs"]')
+ await click('.tree-row[title="src"]')
+ await click('.tree-row[title="src/lib.rs"]')
+ await waitFor('.editor-tabs button.selected small')
+ assert.equal((await app.$$('.editor-tabs button small')).length,2)
+ await capture('duplicate-tabs')
+ await click('.sessions-open')
+ await app.$('nav .row').click({button:'right'})
+ await waitFor('.session-menu')
+ await rename('First task')
+ await app.$('#draft').setValue('first draft')
+ await click('.group-new')
+ await waitFor(row('New task'))
+ await menu('New task')
+ await rename('Second task')
+ await menu('First task')
+ await click('.session-menu button:nth-child(2)')
+ await waitFor('nav .pinned')
+ await click('.explorer-open')
+ await click('[title="Search project text"]')
+ await click('.all-roots input')
+ await app.$('#grep').setValue('shared marker')
+ await click('.search-go')
+ await waitFor('.hit')
+ assert.equal((await app.$$('.hit')).length,2)
+ await capture('folder-search')
+ await click('.hit-group:last-child .hit')
+ await selected('Second folder')
+ await waitFor('.matched')
+ assert.match(await app.$('.matched').getText(),/shared marker/)
+ await click('.sessions-open')
+ await menu('New task')
+ await rename('Other folder')
+ await menu('Second task')
+ await capture('folder-menu')
+ await click('.session-menu button:nth-child(3)')
+ await app.$(row('Second task')).waitForExist({reverse:true})
+ await selected('Second folder')
+ await click('.archived-view')
+ await waitFor(row('Second task'))
+ await menu('Second task')
+ await click('.session-menu button:nth-child(3)')
+ await click('.session-head button:first-child')
+ await waitFor(row('Second task'))
+ await menu('Second task')
+ await click('.session-menu .danger')
+ await waitFor('[role="dialog"] footer .primary')
+ await click('[role="dialog"] footer .primary')
+ await app.$(row('Second task')).waitForExist({reverse:true})
+ await click(row('First task')+' .row')
+ await selected('pigment')
+ await app.waitUntil(async()=> (await app.$('#draft').getValue())==='first draft')
+ await capture('folder-sessions')
+ await click('.explorer-open')
+ await click('.tree-wrap .workspace-root:last-child .root-remove')
+ await app.waitUntil(async()=> (await app.$$('.tree-wrap .root-open')).length===1)
+ assert.match(await readFile(resolve(sibling,'src/lib.rs'),'utf8'),/other folder/)
+ await click('.sessions-open')
+ await click(row('Other folder')+' .row')
+ await selected('Second folder')
+ await click('.explorer-open')
+ await waitFor('.tree-row[title="src"]')
+ assert.equal((await app.$$('.tree-wrap .root-open')).length,2)
+ console.log('Multi-folder and session checks passed',profile)
+ }else if(terminalTest){
  const alive=pid=>{
    try{process.kill(pid,0);return true}catch(error){if(error.code==='ESRCH')return false;throw error}
  }
@@ -271,9 +357,6 @@ try{
    "setTimeout(()=>{},30000)"
  ].join('\n'))
  const launch=async(id,name)=>{
-   await waitFor('.start-pty')
-   await app.$('#profile').selectByVisibleText('Windows PowerShell')
-   await click('.start-pty')
    const pane='[data-shell="'+id+'"] .xterm'
    await waitFor(pane)
    await wait(1400)
@@ -288,6 +371,21 @@ try{
  const first=await launch(1,'burst.json')
  await app.waitUntil(async()=>app.execute(()=>document.querySelector('.xterm-rows')?.textContent.includes('MATA_BURST_END')),{timeout:15000})
  await capture('terminal-burst')
+ const assertFit=async()=>{
+   const bounds=await app.execute(()=>{
+     const pane=document.querySelector('.shell-pane').getBoundingClientRect()
+     const screen=document.querySelector('.xterm-screen').getBoundingClientRect()
+     return [pane.bottom-screen.bottom,pane.right-screen.right]
+   })
+   assert.ok(bounds.every(n=>n>=0),'Terminal bottom and right margins: '+bounds)
+ }
+ await assertFit()
+ await click('[title="Maximize terminal"]')
+ await wait(350)
+ await assertFit()
+ await click('[title="Maximize terminal"]')
+ await wait(350)
+ await assertFit()
  await click('[title="Split terminal"]')
  const second=await launch(2,'split.json')
  await click('[title="End terminal"]')
@@ -322,6 +420,13 @@ try{
  const folder=treeItem('Demo Project')
  await waitFor(folder)
  await ctx(folder,'New File')
+ await waitFor('#new-name')
+ await capture('new-file-focus')
+ assert.ok(await app.execute(()=>{
+   const field=document.querySelector('#new-name'),style=getComputedStyle(field)
+   return field===document.activeElement && parseFloat(style.paddingLeft)>=9 &&
+     parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)<=0
+ }),'New file focus and padding')
  await enter('../outside')
  await app.waitUntil(async()=> (await app.$('.fs-error').getText()).length>0)
  await enter('src/main.rs')
@@ -425,9 +530,6 @@ try{
  await assert.rejects(readFile(resolve(dir,'untracked.txt'),'utf8'))
  await capture('drop')
  const start=async n=>{
-   await waitFor('.start-pty')
-   await app.$('#profile').selectByVisibleText('Windows PowerShell')
-   await click('.start-pty')
    await app.waitUntil(async()=> (await app.$$('.xterm')).length===n)
    await wait(1400)
  }
@@ -479,6 +581,48 @@ try{
  await cmd(1,'Set-Content end.txt ended')
  await probe(resolve(root,'end.txt'),'ended')
  await capture('returned')
+ await click('.term-tabs button:last-child')
+ await click('#shell-toggle')
+ await waitFor('#shell-menu')
+ await capture('shell-menu')
+ await app.keys('ArrowUp')
+ await app.waitUntil(()=>app.execute(()=>document.activeElement===document.querySelector('#shell-menu button:last-child')))
+ await app.keys('Escape')
+ await app.$('#shell-menu').waitForDisplayed({reverse:true})
+ assert.equal(await app.execute(()=>document.activeElement.id),'shell-toggle')
+ await click('#shell-toggle')
+ await waitFor('#shell-menu')
+ await click('#draft')
+ await app.$('#shell-menu').waitForDisplayed({reverse:true})
+ await click('#shell-toggle')
+ await waitFor('#shell-menu')
+ await app.$('#shell-menu').$('button=Command Prompt').click()
+ await start(3)
+ assert.match(await app.$('.term-tabs .chosen').getText(),/Command Prompt 4/)
+ await cmd(4,'echo %COMSPEC% > cmd.txt')
+ await probe(resolve(dir,'cmd.txt'),'cmd.exe')
+ await click('[title="New terminal"]')
+ await start(4)
+ assert.match(await app.$('.term-tabs .chosen').getText(),/Command Prompt 5/)
+ await cmd(5,'echo %COMSPEC% > duplicate.txt')
+ await probe(resolve(dir,'duplicate.txt'),'cmd.exe')
+ await capture('shell-plus')
+ await click('.term-tabs button:first-child')
+ await click('[title="New terminal"]')
+ await start(5)
+ assert.match(await app.$('.term-tabs .chosen').getText(),/PowerShell.*6/)
+ await cmd(6,'Set-Content ps.txt copied')
+ await probe(resolve(root,'ps.txt'),'copied')
+ await click('[title="Maximize terminal"]')
+ await click('#shell-toggle')
+ await waitFor('#shell-menu')
+ await capture('shell-maximized')
+ assert.ok(await app.execute(()=>{
+    const rect=document.querySelector('#shell-menu').getBoundingClientRect()
+    return rect.top>=0&&rect.right<=window.innerWidth&&rect.bottom<=window.innerHeight&&rect.left>=0
+ }))
+ await app.keys('Escape')
+ await click('[title="Maximize terminal"]')
  await click('.modes button:first-child')
  await app.waitUntil(async()=> (await app.$('#draft').getValue())==='Chat stays here')
  console.log('Workspace checks passed',profile)
@@ -692,8 +836,6 @@ try{
  await capture('editor-find')
  await click('[title="Toggle focused editor"]')
  await click('.terminal-open')
- await waitFor('.start-pty')
- await click('.start-pty')
  await waitFor('.xterm')
  await wait(950)
  await click('.xterm')
@@ -756,7 +898,7 @@ try{
  await click('article .fork-answer')
  await app.waitUntil(async()=> (await app.$$('article')).length===(service?2:1))
  await click('.sessions-open')
- await click('nav .row:last-child')
+ await click('nav .session-entry:last-child .row')
  await waitFor('.checklist')
  assert.match(await app.$('.checklist').getText(),/1 of 2 done/)
  assert.equal(await app.$('#draft').getValue(),draft)

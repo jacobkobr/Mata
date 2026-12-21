@@ -67,18 +67,56 @@ impl Filter {
     }
 }
 type Outcome = Result<(Vec<Hit>, String)>;
+fn find_roots(active: &Project, spec: &SearchSpec, roots: &[String], stop: &AtomicBool) -> Outcome {
+    if !spec.workspace || !spec.folder.is_empty() {
+        return active.find(spec, None, stop);
+    }
+    let mut results = vec![];
+    let mut warnings = vec![];
+    for root in roots {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Search cancelled.".into());
+        }
+        let other;
+        let p = if active.root == std::path::Path::new(root) {
+            active
+        } else {
+            let Ok(opened) = Project::open(root.into()) else {
+                warnings.push(format!("Unavailable folder: {root}"));
+                continue;
+            };
+            other = opened;
+            &other
+        };
+        let (mut hits, summary) = p.find(spec, None, stop)?;
+        if summary.starts_with("Reached") || summary.starts_with("Showing") {
+            warnings.push(format!("{}: {summary}", p.name));
+        }
+        for hit in &mut hits {
+            hit.root.clone_from(root)
+        }
+        results.append(&mut hits);
+    }
+    let status = format!(
+        "{} matches across {} folders. {}",
+        results.len(),
+        roots.len(),
+        warnings.join(" ")
+    );
+    Ok((results, status))
+}
 pub struct Job {
     pub epoch: u32,
     pub rx: Receiver<Outcome>,
     cancel: Arc<AtomicBool>,
 }
 impl Job {
-    pub fn new(epoch: u32, p: Project, spec: SearchSpec) -> Self {
+    pub fn new(epoch: u32, p: Project, spec: SearchSpec, roots: Vec<String>) -> Self {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(p.find(&spec, None, &stop));
+            let _ = tx.send(find_roots(&p, &spec, &roots, &stop));
         });
         Self { epoch, rx, cancel }
     }
@@ -98,6 +136,7 @@ fn scoped_word_regex_and_cancel() -> Result<()> {
     }
     let p = Project::open(root.into())?;
     let mut spec = SearchSpec {
+        workspace: false,
         query: r"hello\d+".into(),
         word: true,
         regex: true,

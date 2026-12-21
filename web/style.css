@@ -11,6 +11,10 @@ button:hover{background:var(--hover)}
 button:disabled{opacity:.48;cursor:default}
 input:focus,textarea:focus{outline:none}
 button:focus-visible,.search:focus-within,.box:focus,.endpoint:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+/* Full-width controls need an inner focus ring inside scrollable panes. */
+:where(aside,.filebar,.editor-tabs,.workspace-search,.context) button:focus-visible,
+aside .box:focus,aside .search:focus-within{outline-offset:-2px}
+aside .search{border-radius:9px}
 [hidden]{display:none!important}
 .grow{flex:1}
 .icon{display:inline-flex;flex:none;align-items:center;justify-content:center}
@@ -285,9 +289,17 @@ summary{cursor:pointer}
 
 .editor-tabs{display:flex;border:0;padding:5px 8px;overflow-x:auto;flex:none;background:var(--side)}
 .editor-tabs button{white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
-.editor-tabs button.selected{background:var(--card)}
+.editor-tabs button{position:relative;border-radius:7px;gap:7px;border:1px solid var(--border);color:var(--mid);padding:6px 11px}
+.editor-tabs button span,.editor-tabs small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.editor-tabs small{font-size:11px;direction:rtl;text-align:left}
+.editor-tabs button.selected{background:var(--active);color:var(--ink);border-color:var(--line);font-weight:600;box-shadow:inset 0 -2px var(--accent)}
+#pty .xterm-viewport{background:#181818}
 .withfile .editor .filebar{padding:4px 7px;gap:2px;font-size:12px}
-.withfile .editor .filebar button{padding:5px;font-size:12px;min-width:24px}
+.withfile .editor .filebar button{padding:5px 7px;font-size:12px;min-width:28px;height:30px}
+.withfile .editor .filebar button:is(.edit-file,.save-file,.save-all,.save-side),.withfile .editor .filebar button:has(>span:not(.icon):not([hidden])),.return-agent{background:var(--paper);border:1px solid var(--line);padding:4px 10px;border-radius:7px;gap:5px}
+.withfile .editor .filebar button:not(:disabled):hover,.return-agent:hover{background:var(--active)}
+.withfile .editor .filebar button svg{width:15px;height:15px}
+.edit-pane .filebar{flex-wrap:wrap}
 .withfile .editor .filebar>span:not(.icon){padding-left:5px;min-width:0}
 .withfile.focusfile .workspace .chat,.withfile.focusfile .workspace>.rail{display:none}
 #cm{flex:1;overflow:hidden;min-height:0}
@@ -300,7 +312,8 @@ summary{cursor:pointer}
 .cm-search input{color:var(--ink);background:var(--card);min-width:0}
 .discard{display:flex;align-items:center;font-size:13px;gap:8px;padding:8px;flex-wrap:wrap;background:var(--soft)}
 .discard button,.save-file{font-weight:600;color:var(--accent)}
-#pty .xterm{height:100%;font-family:Mono,monospace}
+/* FitAddon deducts padding on xterm itself from the available rows and columns. */
+#pty .xterm{height:100%;padding:8px 6px 6px 12px;font-family:Mono,monospace}
 .terminal-open.chosen{color:var(--accent);background:var(--soft)}
 @media(max-width:1100px){.withfile .editor{min-width:285px}.code .projectbar{gap:3px}}
 
@@ -338,9 +351,9 @@ summary{cursor:pointer}
 
 #quick{margin-top:14px}
 .session-head,.session-tools{display:flex;align-items:center;justify-content:space-between;gap:5px}
-.session-head{padding:16px 8px 7px}
+.session-head{padding:3px;margin:12px 0 9px;border-radius:9px;background:var(--paper);border:1px solid var(--border)}
 .session-head button,.session-tools button{padding:4px 7px;gap:6px}
-.session-head button.chosen,.session-tools button.chosen{background:var(--soft);color:var(--accent)}
+.session-head button{flex:1;border-radius:6px;color:var(--muted);min-height:28px;font-size:12px}.session-head button.chosen,.session-tools button.chosen{background:var(--active);color:var(--ink);font-weight:600}
 .session-tools{margin-top:12px;justify-content:flex-start;font-size:13px;color:var(--mid)}
 .session-tools svg{width:15px;height:15px}
 .row .session-name{flex:1;text-align:left}
@@ -395,15 +408,16 @@ summary{cursor:pointer}
 .tree-head strong,.source-head strong{font-size:13px;font-weight:550;margin-left:3px}
 .tree-head button{width:28px;height:29px}
 .tree-head svg,.tree-row svg,.views svg,.side-footer svg{width:16px;height:16px}
-.tree-filter{width:100%;margin-bottom:8px;padding:6px 9px;background:var(--paper);border:1px solid var(--border);border-radius:7px;font-size:13px}
-.tree-filter:focus{border-color:var(--accent)}
+.tree-filter{width:100%;margin-bottom:8px;border:1px solid var(--border)}
 .tree{overflow:auto;min-height:90px;flex:1;scrollbar-width:thin}
 .rail .tree-row{gap:6px;min-height:30px;margin:0;border-radius:6px}
 .rail .tree-row .leaf{flex:1}
 .rail .tree-row .twisty{display:flex;flex:none;width:12px;transition:transform .15s}
 .twisty.expanded{transform:rotate(90deg)}
 .rail .tree-row small{padding:0;font:11px Mono;color:var(--muted)}
-.tree #new-name{padding:5px;font-size:13px;background:var(--paper)}
+.tree #new-name,.tree-filter{display:block;min-height:34px;padding:6px 10px;border-radius:7px;font:13px/20px Geist,system-ui,sans-serif;background:var(--paper)}
+.tree #new-name{margin:2px 0 5px;scroll-margin-block:5px}
+.tree #new-name:focus,.tree-filter:focus{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:-2px}
 .fs-error:empty{display:none}
 .fs-error{color:#bb4b39}
 .dark .fs-error{color:#ffbba9}
@@ -439,9 +453,22 @@ select.box{color:var(--ink);background:var(--paper)}
 main:has(.console.zoom:not([hidden])) .workspace{display:none}
 .console .filebar{background:var(--side);color:var(--ink);padding:4px 10px;gap:3px}
 .term-tabs{flex:1;min-width:0;overflow:auto;scrollbar-width:thin}
-.term-tabs button{flex:none}
+.term-tabs button{flex:none;padding:0 11px;white-space:nowrap}
+.terminal-launcher{display:flex;align-items:center;flex:none;border:1px solid var(--line);border-radius:8px;background:var(--card);margin:0 3px}
+.terminal-launcher button{height:28px;border-radius:7px 0 0 7px;min-width:29px;padding:0 5px}
+.shell-picker{position:relative}
+#shell-toggle{border-radius:0 7px 7px 0;min-width:23px;padding:0 4px;border-left:1px solid var(--line)}
+#shell-toggle svg{width:14px;height:14px}
+#shell-toggle[aria-expanded=true]{background:var(--active)}
+#shell-menu{position:absolute;right:-1px;bottom:calc(100% + 7px);z-index:10;min-width:226px;background:var(--paper);border:1px solid var(--line);border-radius:11px;padding:5px;box-shadow:0 6px 28px #0003;animation:menu-in .12s ease-out}
+.console.zoom #shell-menu{top:calc(100% + 7px);bottom:auto}
+#shell-menu button{width:100%;height:34px;padding:0 10px;gap:9px;white-space:nowrap;border-radius:6px;justify-content:flex-start}
+#shell-menu button:focus-visible{background:var(--active);outline-offset:-2px}
+#shell-menu svg{width:16px;height:16px}
+#shell-menu button>span:last-child{display:flex;color:var(--accent)}
+@media(max-width:760px){.console .filebar{gap:1px;padding-inline:5px}.console .filebar>button{min-width:28px;padding-inline:4px}}
 #pty{display:flex;position:relative;min-height:0;flex:1;overflow:hidden}
-.shell-pane{min-width:0;flex:1;padding:9px 8px 0 12px;overflow:hidden}
+.shell-pane{min-width:0;flex:1;overflow:hidden}
 #pty.split .shell-pane:not([hidden]){flex:0 0 var(--split,50%)}
 #pty.split .shell-pane:not([hidden])~.shell-pane:not([hidden]){flex:1}
 #pty.split .shell-pane:not(.current){opacity:.76}
@@ -525,7 +552,7 @@ header{gap:2px;padding:0 6px}
 .match-tools button[aria-pressed=true]{background:var(--active);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .match-tools .search-go{margin-left:auto;font:13px Geist}
 .filters{padding:6px 4px;font-size:12px;color:var(--muted)}.filters summary{cursor:pointer}
-.workspace-search .box{width:100%;margin-top:6px;padding:7px;font-size:12px}
+.workspace-search .box{width:100%;margin-top:6px;padding:7px 10px;font-size:13px}
 .workspace-search .scope,.search-summary,.hit-group summary{font-size:12px;display:block;overflow-wrap:anywhere;padding:5px;color:var(--muted)}
 .hit-group summary{display:list-item;cursor:pointer;color:var(--ink)}
 .hit-line .hit{min-width:0;display:flex;align-items:center;gap:6px}
@@ -538,3 +565,49 @@ header{gap:2px;padding:0 6px}
 .tree-row[aria-selected=true]{background:var(--active)}
 
 .composer.dropping{box-shadow:inset 0 0 0 2px var(--accent)}
+
+/* Conversations and workspace folders */
+.sessions nav{padding:1px 0 8px}
+.session-entry,.workspace-root,.root-heading{display:flex;align-items:center;min-width:0;gap:2px}
+.session-entry,.workspace-root{border-radius:8px;margin-bottom:2px}
+.session-entry:hover,.workspace-root:hover{background:var(--hover)}
+.session-entry .row,.workspace-root .root-open{flex:1;min-width:0;margin:0;background:transparent;gap:8px;padding:5px 2px 5px 10px}
+.session-entry.selected,.workspace-root.selected{background:var(--active);box-shadow:inset 3px 0 var(--accent)}
+.session-entry.selected .row,.workspace-root.selected .root-open{color:var(--ink);font-weight:560}
+.session-more,.root-remove,.root-heading button{width:27px;height:27px;border-radius:6px;flex:none;color:var(--muted);margin-right:3px}
+.session-more:hover,.root-remove:hover,.root-heading button:hover{color:var(--ink);background:var(--line)}
+.session-more svg,.root-heading button svg{width:16px;height:16px}
+.context.session-menu{width:188px}
+.session-menu button{justify-content:flex-start;gap:10px;padding:6px 10px;min-height:34px}
+.session-menu svg,.group-heading svg,.workspace-root svg,.session-menu .pinned{width:15px;height:15px}
+.session-menu .danger{border-top:1px solid var(--border);border-radius:0 0 6px 6px}
+.group-heading,.root-heading{width:100%;justify-content:flex-start;padding:7px 5px;gap:6px;color:var(--muted);font-size:12px}
+.group-heading .group-label,.workspace-root .root-open span:not(.icon){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;min-width:0}
+.group-heading .group-label{flex:1}
+.group-heading.current{color:var(--ink);font-weight:590}
+.group-heading[aria-expanded=false] .icon:first-child{transform:rotate(-90deg)}
+.group-heading small{font-size:11px;margin:0 4px;padding:0}
+.group-tools{display:flex;align-items:center;gap:3px}
+.group-heading{min-width:0;flex:1}
+.group-new{width:26px;height:26px;border-radius:6px;color:var(--muted)}
+.group-new svg{width:15px;height:15px}
+.sessions .new,.sessions .search,.workspace-search>.search{border-radius:8px;border:1px solid var(--border);min-height:34px;margin-top:6px}
+.sessions .new{background:var(--card);border-color:var(--line)}
+.sessions .new:hover,.match-tools button:hover{background:var(--active)}
+.match-tools{margin-top:6px}
+.match-tools button{border:1px solid var(--border);border-radius:6px;min-height:30px}
+.match-tools .search-go{background:var(--card)}
+.sessions .session-head{margin:10px 0 5px}
+.session-state{max-width:42%}
+.session-entry:hover:not(.selected){background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.task-group .session-entry .row{padding-left:16px}
+.task-group+.task-group{margin-top:6px}
+.workspace-folders{border-bottom:1px solid var(--border);padding:3px 0 8px;overflow:auto;max-height:25vh;flex:none;scrollbar-width:thin}
+.root-heading{justify-content:space-between;padding:2px 0 4px 6px}
+.root-heading button{border:1px solid var(--line);margin:0}
+.workspace-root .root-open{justify-content:flex-start;font-size:13px;min-height:32px}
+.workspace-root .root-remove svg{width:14px;height:14px}
+.workspace-root:not(:hover):not(:focus-within) .root-remove{opacity:.6}
+.all-roots{display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer;margin:6px 0}
+.all-roots input{accent-color:var(--accent)}
+.views button.chosen,.term-tabs button.chosen{box-shadow:inset 0 -2px var(--accent);color:var(--ink)}
