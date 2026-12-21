@@ -1,75 +1,30 @@
-# dependencies
-/node_modules
-/.pnp
-.pnp.js
-
-# testing
-/coverage
-
-# next.js
-/.next/
-/out/
-
-# electron
-/dist
-
-# workspace package build output
-/packages/*/dist
-/packages/*/node_modules
-
-# production
-/build
-
-# misc
-.DS_Store
-*.pem
-Thumbs.db
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# local env files
-.env*.local
-.env
-
-# typescript
-*.tsbuildinfo
-next-env.d.ts
-
-# IDE
-.vscode/
-.idea/
-
-# agent instructions, not for the repo
-CLAUDE.md
-
-# SQLite database
-.mata/
-TECHNICAL_DOCUMENTATION.md
-tall
-CHANGELOG.md
-
+# Build output
 /target/
-
-/automation/node_modules/
-/automation/results/
+/automation/rune/target/
 /web/dist/
+/web/vendor/
 /gen/
 /tools-local/
 
-/web/vendor/
+# Dependencies and test output
+node_modules/
+/automation/results/
+/coverage/
+*.log
 
-# Local notes, test captures and profiles
-*.md
-!/README.md
-/docs/
-/screenshots/
-*.png
-/public/media/
+# Local configuration and data
+.env
+.env.*
+!.env.example
+*.pem
 *.sqlite3
 *.sqlite3-*
 *.gguf
 *.bundle
+.mata/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
