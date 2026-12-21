@@ -18,8 +18,9 @@ if(service){
  process.env.MATA_OPENCODE=resolve('../target/opencode2-trial/node_modules/@opencode/cli-windows-x64/bin/opencode.exe')
 }
 const measuring=process.argv.includes('--measure')
+const terminalTest=process.argv.includes('--terminals')
 const workspaceTest=process.argv.includes('--workspace')
-const coding=demo||workspaceTest||process.argv.includes('--code')||gitTest||measuring
+const coding=demo||terminalTest||workspaceTest||process.argv.includes('--code')||gitTest||measuring
 const root=resolve(profile,'pigment')
 const line='pub fn double(n: i32) -> i32 { n + 2 }'
 const fixed='pub fn double(n: i32) -> i32 { n * 2 }'
@@ -253,7 +254,56 @@ try{
  await capture(expected.toLowerCase())
  }
  await waitFor('.projectbar')
- if(workspaceTest){
+ if(terminalTest){
+ const alive=pid=>{
+   try{process.kill(pid,0);return true}catch(error){if(error.code==='ESRCH')return false;throw error}
+ }
+ const waitExit=async ids=>{
+   for(let i=0;i<80&&ids.some(alive);i++)await wait(100)
+   assert.deepEqual(ids.filter(alive),[],'Terminal processes survived shutdown')
+ }
+ // Keep children short-lived even if the test itself is interrupted.
+ await writeFile(resolve(root,'worker.cjs'),[
+   "const fs=require('node:fs')",
+   "const pidfile=process.argv[2]",
+   "fs.writeFileSync(pidfile,JSON.stringify([process.ppid,process.pid]))",
+   "if(pidfile==='burst.json')process.stdout.write(('x'.repeat(64)+'\\n').repeat(8192)+'MATA_BURST_END\\n')",
+   "setTimeout(()=>{},30000)"
+ ].join('\n'))
+ const launch=async(id,name)=>{
+   await waitFor('.start-pty')
+   await app.$('#profile').selectByVisibleText('Windows PowerShell')
+   await click('.start-pty')
+   const pane='[data-shell="'+id+'"] .xterm'
+   await waitFor(pane)
+   await wait(1400)
+   await click(pane)
+   await app.keys('node worker.cjs '+name);await app.keys('Enter')
+   const ids=await app.waitUntil(async()=>readFile(resolve(root,name),'utf8').then(JSON.parse).catch(()=>false),{timeout:10000})
+   assert.equal(ids.length,2)
+   assert.ok(ids.every(pid=>Number.isInteger(pid)&&pid>0&&alive(pid)))
+   return ids
+ }
+ await click('.terminal-open')
+ const first=await launch(1,'burst.json')
+ await app.waitUntil(async()=>app.execute(()=>document.querySelector('.xterm-rows')?.textContent.includes('MATA_BURST_END')),{timeout:15000})
+ await capture('terminal-burst')
+ await click('[title="Split terminal"]')
+ const second=await launch(2,'split.json')
+ await click('[title="End terminal"]')
+ await click('.confirm-kill')
+ await waitExit(second)
+ assert.ok(first.every(alive),'Closing one split affected the other')
+ await click('[title="Hide terminal"]')
+ try{
+   await app.closeWindow()
+ }catch(error){
+   // WebdriverIO closes the session when the final native window exits.
+   if(!error.message.includes('All window handles were removed'))throw error
+ }finally{app=null}
+ await waitExit(first)
+ console.log('Terminal output and shutdown passed',profile)
+ }else if(workspaceTest){
  const treeItem=name=>'.tree-row[title="'+name+'"]'
  const ctx=async(selector,label)=>{
    await waitFor(selector)
@@ -803,7 +853,7 @@ try{
  console.log('Native desktop checks passed',profile)
  }
 } catch(e){
- if(app){await capture('failure').catch(()=>{});console.log(await app.execute(()=>document.body.innerText.slice(-650)))}
+ if(app){await capture('failure').catch(()=>{});console.log(await app.execute(()=>document.body.innerText.slice(-650)).catch(()=>'Window unavailable'))}
  throw e
 } finally{
  if(app)await app.deleteSession().catch(()=>{})
