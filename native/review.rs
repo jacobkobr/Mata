@@ -92,7 +92,7 @@ pub fn key(path: &str) -> Result<()> {
 }
 // Hold non-delete-shared handles while validating and replacing so a parent
 // cannot be swapped for a junction between the two operations.
-fn guard(root: &Path, name: &str) -> Result<Vec<File>> {
+pub(crate) fn guard(root: &Path, name: &str) -> Result<Vec<File>> {
     key(name)?;
     let parent = root.join(name);
     let mut locks = Vec::new();
@@ -636,7 +636,7 @@ fn parsing_is_local() {
     }
 }
 
-pub fn save(p: &Project, name: &str, original: &str, draft: &str) -> Result<()> {
+pub fn prepare_save(p: &Project, name: &str, original: &str, draft: &str) -> Result<String> {
     if draft.len() > 131072 || draft.contains('\0') {
         return Err("Save requires UTF-8 text up to 128 KiB.".into());
     }
@@ -656,5 +656,8 @@ pub fn save(p: &Project, name: &str, original: &str, draft: &str) -> Result<()> 
     if next.len() > 131072 {
         return Err("Saved text exceeds the 128 KiB preview limit.".into());
     }
+    Ok(next)
+}
+pub fn save_prepared(p: &Project, name: &str, prior: String, next: String) -> Result<()> {
     write_version(&p.root, name, &Some(prior), &Some(next))
 }

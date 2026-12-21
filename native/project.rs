@@ -4,8 +4,10 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+#[derive(Clone)]
 pub struct Project {
     pub root: PathBuf,
+    pub folders: Vec<String>,
     pub paths: Vec<String>,
     pub name: String,
 }
@@ -51,6 +53,7 @@ impl Project {
             .to_string_lossy()
             .into_owned();
         let mut paths = Vec::new();
+        let mut folders = Vec::new();
         for entry in ignore::WalkBuilder::new(&root)
             .require_git(false)
             .parents(false)
@@ -62,6 +65,13 @@ impl Project {
             .flatten()
             .take(20000)
         {
+            if entry.depth() > 0
+                && entry.file_type().is_some_and(|t| t.is_dir())
+                && let Ok(path) = entry.path().strip_prefix(&root)
+                && let Some(name) = path.to_str()
+            {
+                folders.push(name.replace(char::from(92), "/"));
+            }
             if entry.file_type().is_some_and(|t| t.is_file())
                 && entry.metadata().is_ok_and(|m| m.len() <= 131072)
                 && let Ok(p) = entry.path().strip_prefix(&root)
@@ -74,7 +84,13 @@ impl Project {
             }
         }
         paths.sort();
-        Ok(Self { root, name, paths })
+        folders.sort();
+        Ok(Self {
+            root,
+            name,
+            paths,
+            folders,
+        })
     }
     pub fn read(&self, path: &str) -> Result<String> {
         if self

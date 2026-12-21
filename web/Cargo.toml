@@ -10,6 +10,6 @@ serde_json.workspace=true
 leptos={version="0.8",features=["csr"]}
 wasm-bindgen="0.2"
 wasm-bindgen-futures="0.4"
-web-sys={version="0.3",features=["Window","Document","KeyboardEvent","HtmlTextAreaElement","HtmlInputElement","HtmlElement","Element","Navigator","Clipboard","Storage","Selection","DomRect","CssStyleDeclaration"]}
+web-sys={version="0.3",features=["Window","MediaQueryList","Document","KeyboardEvent","HtmlTextAreaElement","HtmlInputElement","HtmlElement","Element","Navigator","Clipboard","Storage","Selection","DomRect","CssStyleDeclaration"]}
 pulldown-cmark={version="0.13",default-features=false,features=["html"]}
 console_error_panic_hook="0.1"

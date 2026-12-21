@@ -22,14 +22,36 @@ fn size(rows: u16, cols: u16) -> PtySize {
         pixel_height: 0,
     }
 }
+const PROFILES: [(&str, &str); 3] = [
+    ("PowerShell 7", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+    (
+        "Windows PowerShell",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    ),
+    ("Command Prompt", r"C:\Windows\System32\cmd.exe"),
+];
+pub fn profiles() -> Vec<String> {
+    PROFILES
+        .iter()
+        .filter(|(_, exe)| Path::new(exe).is_file())
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
 impl Console {
-    pub fn start(dir: &Path) -> Result<Self> {
+    pub fn start(dir: &Path, profile: &str) -> Result<Self> {
         let pair = native_pty_system()
             .openpty(size(15, 100))
             .map_err(|_| "Windows ConPTY unavailable")?;
-        let mut command =
-            CommandBuilder::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-        command.args(["-NoLogo", "-NoProfile"]);
+        let (_, exe) = PROFILES
+            .iter()
+            .find(|(name, exe)| *name == profile && Path::new(exe).is_file())
+            .ok_or("Shell unavailable. Select an installed profile.")?;
+        let mut command = CommandBuilder::new(*exe);
+        if profile == "Command Prompt" {
+            command.args(["/d", "/q"])
+        } else {
+            command.args(["-NoLogo", "-NoProfile"])
+        }
         command.cwd(dir);
         let mut read = pair
             .master
@@ -42,11 +64,11 @@ impl Console {
         let child = pair
             .slave
             .spawn_command(command)
-            .map_err(|e| format!("Cannot start PowerShell: {e}"))?;
+            .map_err(|e| format!("Cannot start shell: {e}"))?;
         drop(pair.slave);
         let (tx, output) = sync_channel(24);
         let (input, rx) = sync_channel::<String>(64);
-        let initial = input.clone();
+        let mut initial = Some(input.clone());
         thread::spawn(move || {
             let mut data = [0; 8192];
             let mut first = true;
@@ -55,10 +77,13 @@ impl Console {
                 // A fresh console has no inherited scrollback and starts at 1,1.
                 if first && &data[..n] == b"\x1b[6n" {
                     first = false;
-                    let _ = initial.try_send("\x1b[1;1R".into());
+                    if let Some(tx) = initial.take() {
+                        let _ = tx.try_send("\x1b[1;1R".into());
+                    }
                     continue;
                 }
                 first = false;
+                initial.take();
                 if n == 0 || tx.send(data[..n].to_vec()).is_err() {
                     break;
                 }

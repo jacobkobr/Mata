@@ -42,6 +42,7 @@ struct FileGoal {
     purpose: String,
 }
 pub struct Agent {
+    pub service_result: bool,
     plan: Option<Vec<FileGoal>>,
     at: usize,
     diagnostics: String,
@@ -137,6 +138,7 @@ impl Agent {
         let ranked = rank(p, &task.goal, focus);
         let mut a = Self {
             owner,
+            service_result: false,
             step: 1,
             task,
             files: BTreeMap::new(),
@@ -270,6 +272,16 @@ impl Agent {
             vec!["files"]
         };
         json!({"model":self.task.model,"max_tokens":if self.plan.is_some(){2400}else{720},"stream":true,"temperature":0.12,"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"system","content":system},{"role":"user","content":user}],"response_format":{"type":"json_schema","json_schema":{"name":"revision","strict":true,"schema":{"type":"object","properties":schema,"required":fields,"additionalProperties":false}}}})
+    }
+    pub fn service_prompt(&self) -> String {
+        if self.diagnostics.is_empty() {
+            self.task.goal.clone()
+        } else {
+            format!(
+                "{}\nRevise the proposed files to address this test failure.\n{}",
+                self.task.goal, self.diagnostics
+            )
+        }
     }
     pub fn request(&self, p: &Project) -> Value {
         let inventory = p

@@ -24,7 +24,11 @@ pub struct Message {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
-    Save(Thread, String, String, String),
+    Appearance(DisplaySettings),
+    Save(Thread, Vec<(String, String, String)>),
+    Side(u32, Option<String>),
+    Files(u32, FileAction),
+    CloseProject(u32),
     Terminal(TermInput),
     Catalog(CatalogAction),
     Library(LibraryAction),
@@ -68,11 +72,17 @@ pub enum Command {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct View {
+    pub appearance: Option<DisplaySettings>,
     pub epoch: u32,
-    pub saved: Option<String>,
-    pub terminal: Option<u32>,
-    pub bytes: Vec<u8>,
-    pub exit: Option<String>,
+    pub root: String,
+    pub folders: Vec<String>,
+    pub fs_result: Option<Result<Vec<(String, String)>, String>>,
+    pub shells: Vec<String>,
+    pub terminals: Vec<ShellTab>,
+    pub chunks: Vec<(u32, Vec<u8>)>,
+    pub saved: Vec<(String, String)>,
+    pub conflict: Option<(String, String)>,
+    pub side: Option<(String, String)>,
     pub catalog: Catalog,
     pub library: Library,
     pub generation: Generation,
@@ -138,6 +148,9 @@ pub struct Hit {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum GitAction {
+    Initialize,
+    Group(Vec<String>, bool),
+    ApplyGroup,
     Worktree(String),
     Refresh,
     Inspect(String, bool),
@@ -154,6 +167,7 @@ pub enum GitAction {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Repository {
+    pub group: Vec<String>,
     pub branch: String,
     pub head: String,
     pub upstream: String,
@@ -276,7 +290,7 @@ pub struct Library {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TermInput {
-    Start(Thread),
+    Start(Thread, String, String),
     Text(u32, String),
     Resize(u32, u16, u16),
     Close(u32),
@@ -307,4 +321,32 @@ pub struct Variant {
     pub name: String,
     pub size: u64,
     pub digest: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum FileAction {
+    Refresh,
+    Reveal(String),
+    Create(String, bool),
+    Move(String, String),
+    Copy(String, String),
+    Trash(Vec<String>),
+    Context(String),
+}
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ShellTab {
+    pub id: u32,
+    pub root: String,
+    pub dir: String,
+    pub profile: String,
+    pub exit: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DisplaySettings {
+    pub mode: String,
+    pub color: String,
+    pub size: i32,
+    pub compact: bool,
+    pub still: bool,
 }

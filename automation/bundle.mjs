@@ -10,7 +10,8 @@ for(const path of Object.keys(result.metafile.inputs)){
  const names=path.slice(13).split('/')
  pkgs.add(names.slice(0,names[0].startsWith('@')?2:1).join('/'))
 }
-let notices=''
+const {notices:collect}=await import('./notices.mjs')
+let notices=await collect()+'\n\n'
 for(const name of [...pkgs].sort()){
  const dir=resolve(root,'node_modules',name)
  const p=JSON.parse(await readFile(resolve(dir,'package.json'),'utf8'))

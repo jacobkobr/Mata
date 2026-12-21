@@ -210,7 +210,37 @@ fn parts(diff: &str) -> (String, Vec<String>) {
     }
     (head, hunks)
 }
+fn group_patch(p: &Project, repo: &Repository, paths: &[String], staged: bool) -> Result<String> {
+    if paths.is_empty() || paths.len() > 100 {
+        return Err("Select between 1 and 100 files for review.".into());
+    }
+    let mut patch = String::new();
+    for name in paths {
+        if name.is_empty() {
+            return Err("Select a file first.".into());
+        }
+        let data = diff(p, repo, name, staged)?;
+        if data.is_empty() {
+            return Err(format!("{name} has changed. Refresh before staging."));
+        }
+        if patch.len() + data.len() > 2 * 1024 * 1024 {
+            return Err("Review a smaller set of files.".into());
+        }
+        patch.push_str(&data);
+    }
+    Ok(patch)
+}
 pub fn execute(p: &Project, previous: Option<&Repository>, op: Op) -> Result<Repository> {
+    if matches!(op, Op::Initialize) {
+        if p.root
+            .ancestors()
+            .any(|folder| folder.join(".git").symlink_metadata().is_ok())
+        {
+            return Err("This folder is already inside a repository. Open its root.".into());
+        }
+        run(&p.root, &["init", "--quiet"], None)?;
+        return status(p);
+    }
     let mut repo = status(p)?;
     let get = |args: &[&str]| run(&p.root, args, None);
     if matches!(op, Op::Refresh) {
@@ -229,7 +259,29 @@ pub fn execute(p: &Project, previous: Option<&Repository>, op: Op) -> Result<Rep
         return Err("Resolve the merge conflicts in Git and refresh before continuing.".into());
     }
     match op {
-        Op::Refresh => unreachable!(),
+        Op::Refresh | Op::Initialize => unreachable!(),
+        Op::Group(paths, staged) => {
+            repo.patch = group_patch(p, &repo, &paths, staged)?;
+            repo.group = paths;
+            repo.staged = staged;
+            repo.title = format!(
+                "Review {} files to {}",
+                repo.group.len(),
+                if staged { "unstage" } else { "stage" }
+            );
+            return Ok(repo);
+        }
+        Op::ApplyGroup => {
+            let patch = group_patch(p, &repo, &old.group, old.staged)?;
+            if patch != old.patch {
+                return Err("Selection changed. Refresh and review the files again.".into());
+            }
+            let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+            if old.staged {
+                args.push("--reverse")
+            }
+            run(&p.root, &args, Some(patch))?;
+        }
         Op::Inspect(path, staged) => {
             if path.is_empty() {
                 return Err("Select a changed file".into());
@@ -401,4 +453,31 @@ pub fn execute(p: &Project, previous: Option<&Repository>, op: Op) -> Result<Rep
         }
     }
     status(p)
+}
+
+#[test]
+fn initialization_is_explicit_and_group_staging_rechecks_disk() -> Result<()> {
+    let tmp = tempfile::Builder::new()
+        .prefix("git-plain-")
+        .tempdir()
+        .unwrap();
+    let root = tmp.path();
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(root.join(name), "original\n").unwrap();
+    }
+    let project = Project::open(root.into())?;
+    assert!(execute(&project, None, Op::Refresh).is_err());
+    assert!(!root.join(".git").exists());
+    let new = execute(&project, None, Op::Initialize)?;
+    assert!(new.head.is_empty());
+    assert!(execute(&project, None, Op::Initialize).is_err());
+    let group = execute(
+        &project,
+        Some(&new),
+        Op::Group(vec!["a.txt".into(), "b.txt".into()], false),
+    )?;
+    std::fs::write(root.join("b.txt"), "changed\n").unwrap();
+    assert!(execute(&project, Some(&group), Op::ApplyGroup).is_err());
+    assert!(run(root, &["ls-files"], None)?.is_empty());
+    Ok(())
 }

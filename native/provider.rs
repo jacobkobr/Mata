@@ -9,6 +9,8 @@ use std::{
     thread,
 };
 pub enum Event {
+    Activity(String),
+    Proposal(crate::review::Batch, String),
     Text(String),
     Done(String),
     Models(Vec<mata_shared::Model>),
@@ -16,13 +18,17 @@ pub enum Event {
 }
 pub struct Request {
     pub events: Receiver<Event>,
-    child: Child,
+    child: Option<Child>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reader: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Request {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         // Release a producer blocked on the bounded channel before joining.
         self.events = sync_channel(1).1;
         if let Some(worker) = self.reader.take() {
@@ -31,6 +37,28 @@ impl Drop for Request {
     }
 }
 impl Request {
+    pub fn worker(
+        f: impl FnOnce(
+            &std::sync::atomic::AtomicBool,
+            &std::sync::mpsc::SyncSender<Event>,
+        ) -> Result<Event>
+        + Send
+        + 'static,
+    ) -> Self {
+        let (tx, events) = sync_channel(64);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = stop.clone();
+        let reader = thread::spawn(move || {
+            let result = f(&cancel, &tx);
+            let _ = tx.send(result.unwrap_or_else(Event::Failed));
+        });
+        Self {
+            child: None,
+            events,
+            stop,
+            reader: Some(reader),
+        }
+    }
     pub fn start(port: u16, payload: Option<Value>) -> Result<Self> {
         let chat = payload.is_some();
         let endpoint = if chat { "chat/completions" } else { "models" };
@@ -55,7 +83,7 @@ impl Request {
                 "@-",
             ]);
         }
-        let child = cmd
+        let mut child = cmd
             .arg(format!("http://127.0.0.1:{port}/v1/{endpoint}"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -63,13 +91,14 @@ impl Request {
             .spawn()
             .map_err(|_| "Windows curl unavailable")?;
         let (tx, events) = sync_channel(64);
+        let mut input = child.stdin.take().ok_or("Missing input")?;
+        let output = child.stdout.take().ok_or("Missing stream")?;
         let mut req = Self {
             events,
-            child,
+            child: Some(child),
+            stop: Default::default(),
             reader: None,
         };
-        let mut input = req.child.stdin.take().ok_or("Missing input")?;
-        let output = req.child.stdout.take().ok_or("Missing stream")?;
         req.reader = Some(thread::spawn(move || {
             let run = || -> Result<Event> {
                 if let Some(body) = payload {

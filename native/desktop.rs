@@ -10,14 +10,20 @@ use std::{
 };
 use tauri::{Manager, State, ipc::Channel};
 type Update = Result<View, String>;
+use std::sync::atomic::{AtomicBool, Ordering};
 struct Bridge {
+    dirty: AtomicBool,
     input: SyncSender<Action>,
     output: Mutex<Option<Receiver<Update>>>,
 }
 fn translate(cmd: Command) -> Action {
     use Command::*;
     match cmd {
-        Save(t, p, b, s) => Action::Save(t, p, b, s),
+        Appearance(settings) => Action::Appearance(settings),
+        Save(t, edits) => Action::Save(t, edits),
+        Side(e, path) => Action::Side(e, path),
+        Files(epoch, op) => Action::Files(epoch, op),
+        CloseProject(epoch) => Action::CloseProject(epoch),
         Terminal(op) => Action::Terminal(op),
         Catalog(op) => Action::Catalog(op),
         Library(op) => Action::Library(op),
@@ -59,6 +65,10 @@ fn translate(cmd: Command) -> Action {
         Import => Action::PickImport,
         ConfirmImport(b) => Action::ConfirmImport(b),
     }
+}
+#[tauri::command]
+fn editor_dirty(dirty: bool, bridge: State<'_, Bridge>) {
+    bridge.dirty.store(dirty, Ordering::Release)
 }
 #[tauri::command]
 fn dispatch(cmd: Command, bridge: State<'_, Bridge>) -> Result<(), String> {
@@ -118,13 +128,28 @@ pub fn run(file: String) {
     }
     let result = tauri::Builder::default()
         .manage(Bridge {
+            dirty: AtomicBool::new(false),
             input: input.clone(),
             output: Mutex::new(Some(output)),
         })
-        .invoke_handler(tauri::generate_handler![subscribe, dispatch])
+        .invoke_handler(tauri::generate_handler![subscribe, dispatch, editor_dirty])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|app, event| {
+            if let tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { ref api, .. },
+                ..
+            } = event
+                && app.state::<Bridge>().dirty.load(Ordering::Acquire)
+                && rfd::MessageDialog::new()
+                    .set_title("Unsaved files")
+                    .set_description("Close Mata and discard all unsaved editor changes?")
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    != rfd::MessageDialogResult::Yes
+            {
+                api.prevent_close();
+            }
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<Bridge>();
                 if let Ok(mut output) = state.output.lock() {

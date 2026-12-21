@@ -1,0 +1,9 @@
+[workspace]
+[package]
+name = "mata-rune-trial"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+rune = { features=["tooling"], git = "https://github.com/anomalyco/rune", rev = "a7450a01c4e75e7adea8c4c8fc9050e0fb86eb25" }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "a7450a01c4e75e7adea8c4c8fc9050e0fb86eb25", features = ["markdown"] }
+mata-shared = { path = "../../shared" }

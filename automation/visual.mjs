@@ -9,10 +9,11 @@ process.chdir(fileURLToPath(new URL('.',import.meta.url)))
 await mkdir('results',{recursive:true})
 const profile=await mkdtemp(resolve('../target/visual-'))
 const browser=await chromium.launch()
+const failures=[]
 async function open(project){
  const page=await browser.newPage({viewport:{width:1220,height:810}})
  page.setDefaultTimeout(12000)
- page.on('pageerror',e=>console.error('app error',e))
+ page.on('pageerror',e=>{failures.push(e.message);console.error('app error',e)})
  page.on('console',msg=>{if(msg.type()==='error') console.error(msg.text())})
  const proc=spawn(resolve('../target/workbench/mata.exe'),['--visual-harness'],{env:{...process.env,MATA_PROFILE:profile,...(project?{MATA_PROJECT:project}:{})},windowsHide:true})
  proc.stderr.pipe(process.stderr)
@@ -32,7 +33,7 @@ async function open(project){
  })
  page.on('close',()=>proc.stdin.end())
  await page.goto('http://localhost')
- await page.locator('.tag .on').waitFor()
+ await page.locator('.tag[hidden]').waitFor({state:'attached'})
  await page.evaluate(()=>document.fonts.ready)
  return page
 }
@@ -49,7 +50,7 @@ try{
  await shot('error')
  await page.locator('#port').fill('8081')
  await page.getByText('Test',{exact:true}).click()
- await page.locator('.tag .on').waitFor()
+ await page.locator('.tag[hidden]').waitFor({state:'attached'})
  await page.getByText('Done',{exact:true}).click()
  await page.fill('#draft','Draft for chat only')
  await page.locator('.modes button').last().click()
@@ -151,5 +152,6 @@ try{
  const {compare}=await import('./compare.mjs')
  await compare(open,profile)
  }
+ assert.deepEqual(failures,[])
  console.log('Visual checks passed',profile)
 }finally{await browser.close()}

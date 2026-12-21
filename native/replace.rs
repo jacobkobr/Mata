@@ -18,3 +18,15 @@ pub fn replace(target: &Path, staged: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Move within a volume without replacing an existing destination.
+pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let wide = |s: &Path| s.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let a = wide(from);
+    let b = wide(to);
+    // Both validated, nul-terminated absolute paths outlive this synchronous call.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(a.as_ptr(), b.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}

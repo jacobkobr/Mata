@@ -5,10 +5,12 @@ mod checks;
 mod db;
 mod desktop;
 mod engine;
+mod files;
 mod gguf;
 mod git;
 mod import;
 mod library;
+mod opencode;
 mod project;
 mod provider;
 fn main() {

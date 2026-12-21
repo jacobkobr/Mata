@@ -135,13 +135,33 @@ const COMMANDS: &[&str] = &[
     "Manage models",
     "Toggle theme",
     "Switch to Chat",
+    "Switch to Code",
+    "Open folder",
+    "Explorer",
+    "Appearance",
+    "Compare models",
+    "Toggle history",
+    "New chat",
 ];
 fn choices(u: Ui) -> Vec<String> {
     let q = u.space.query.get().to_lowercase();
     if let Some(query) = q.strip_prefix('>') {
         return COMMANDS
             .iter()
-            .filter(|name| name.to_lowercase().contains(query.trim()))
+            .filter(|name| {
+                let code = u.state.with(|s| s.mode == 1);
+                let enabled = match **name {
+                    "New chat" | "Compare models" | "Switch to Code" => !code,
+                    "Switch to Chat" | "New task" | "Open folder" => code,
+                    "Generation settings"
+                    | "Manage models"
+                    | "Toggle theme"
+                    | "Appearance"
+                    | "Toggle history" => true,
+                    _ => code && u.state.with(|s| s.project.is_some()),
+                };
+                enabled && name.to_lowercase().contains(query.trim())
+            })
             .map(|name| format!(">{name}"))
             .collect();
     }
@@ -149,7 +169,11 @@ fn choices(u: Ui) -> Vec<String> {
         let mut files = s
             .files
             .iter()
-            .filter(|p| p.to_lowercase().contains(&q))
+            .filter(|p| {
+                let text = p.to_lowercase();
+                let mut chars = text.chars();
+                q.chars().all(|c| chars.any(|ch| ch == c))
+            })
             .collect::<Vec<_>>();
         files.sort_by_key(|p| {
             (
@@ -182,6 +206,17 @@ pub fn open(u: Ui, commands: bool) {
 pub fn select(u: Ui, item: &str) {
     u.modal.set("");
     match item {
+        ">Switch to Code" => u.switch(1),
+        ">Open folder" => explorer::browse(u),
+        ">Explorer" => explorer::view_panel(u, "Explorer"),
+        ">Appearance" => u.modal.set("appearance"),
+        ">Compare models" => {
+            u.comparing.update(|v| *v = !*v);
+            u.picks.set(vec![]);
+            focus()
+        }
+        ">Toggle history" => u.fresh.update(|v| *v = !*v),
+        ">New chat" => send(Cmd::New(0)),
         ">Open file" => open(u, false),
         ">Search project" => {
             u.git_visible.set(false);

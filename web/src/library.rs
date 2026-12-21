@@ -16,7 +16,7 @@ pub(super) fn panel(u: Ui) -> impl IntoView {
     {move||u.state.with(|s|{
     let lib=&s.library;
     let local=lib.port!=0&&lib.port.to_string()==s.port;
-    view!{<p class="library-status" role="status">{lib.status.clone()}</p>
+    view!{<p class="library-status" role="status">{(lib.running.is_some()&&!lib.ready).then(||view!{<span class="dots loading"><i></i><i></i><i></i></span>})}{lib.status.clone()}</p>
     <div class="discoveries">
     {lib.found.iter().enumerate().map(|(i,path)|{
     let name=path.rsplit(['/',char::from(92)]).next().unwrap_or_default().to_owned();

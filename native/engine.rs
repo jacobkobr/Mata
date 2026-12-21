@@ -19,7 +19,11 @@ enum Intent {
     Fresh,
 }
 pub enum Action {
-    Save(Thread, String, String, String),
+    Appearance(mata_shared::DisplaySettings),
+    Save(Thread, Vec<(String, String, String)>),
+    Side(u32, Option<String>),
+    Files(u32, mata_shared::FileAction),
+    CloseProject(u32),
     Terminal(mata_shared::TermInput),
     Catalog(mata_shared::CatalogAction),
     Library(mata_shared::LibraryAction),
@@ -77,9 +81,16 @@ struct Checks {
     pending: Option<crate::checks::Approval>,
     run: Option<crate::checks::Run>,
 }
+struct GitJob {
+    epoch: u32,
+    worktree: Option<String>,
+    changed: bool,
+    handle: std::thread::JoinHandle<Result<mata_shared::Repository>>,
+}
 struct Engine {
+    git: Option<GitJob>,
     hub: crate::catalog::Hub,
-    console: Option<crate::terminal::Console>,
+    consoles: std::collections::BTreeMap<u32, crate::terminal::Console>,
     sequence: u32,
     runtime: Option<crate::library::Runtime>,
     comparison: Option<compare::Batch>,
@@ -111,13 +122,19 @@ impl Engine {
         }
         let mut view = View::default();
         let settings = db.sql("SELECT port,model FROM settings")?;
+        view.appearance = db
+            .sql("SELECT record FROM appearance WHERE id=1")?
+            .first()
+            .and_then(|r| serde_json::from_str(&r[0]).ok());
+        view.shells = crate::terminal::profiles();
         view.port = settings[0][0].clone();
         view.models.push(settings[0][1].clone());
         view.status = "Local only".into();
         view.library = crate::library::open(&db, &view.port)?;
         let mut e = Self {
+            git: None,
             hub: crate::catalog::Hub::new(&db)?,
-            console: None,
+            consoles: Default::default(),
             sequence: 0,
             runtime: None,
             comparison: None,
@@ -142,19 +159,18 @@ impl Engine {
         String::new()
     }
     fn mount(&mut self, dir: std::path::PathBuf) -> Result<()> {
-        if self.checks.run.is_some() || self.active.is_some() {
+        if self.git.is_some() || self.checks.run.is_some() || self.active.is_some() {
             return Err("Finish the running work or pending review first.".into());
-        }
-        if self.console.is_some() {
-            return Err("Close your terminal before switching projects.".into());
         }
         let project = crate::project::Project::open(dir)?;
         self.view.epoch += 1;
-        self.view.exit = None;
+        self.view.root = project.root.to_string_lossy().into_owned();
+        self.view.folders = project.folders.clone();
         self.view.repo = None;
         self.view.project = Some(project.name.clone());
         self.view.files = project.paths.clone();
         self.view.file = None;
+        self.view.side = None;
         self.project = Some(project);
         self.view.status = "Read only".into();
         self.checks.pending = None;
@@ -162,10 +178,15 @@ impl Engine {
         self.open(1, Thread(0))
     }
     fn refresh_file(&mut self) {
-        if let Some(project) = &self.project
-            && let Some((name, _)) = &self.view.file
-        {
-            self.view.file = project.read(name).ok().map(|s| (name.clone(), s))
+        if let Some(project) = &self.project {
+            for slot in [&mut self.view.file, &mut self.view.side] {
+                if let Some((name, _)) = slot {
+                    *slot = project.read(name).ok().map(|s| (name.clone(), s));
+                }
+            }
+            if self.view.file.is_none() {
+                self.view.file = self.view.side.take();
+            }
         }
         self.view.output = None;
     }
@@ -173,6 +194,7 @@ impl Engine {
         self.view.matches.clear();
         if let Some(p) = &self.project {
             let p = crate::project::Project::open(p.root.clone())?;
+            self.view.folders = p.folders.clone();
             self.view.files = p.paths.clone();
             self.project = Some(p);
         }
@@ -395,7 +417,11 @@ impl Engine {
             if let Some(mut agent) = self.agent.take() {
                 if state == "Complete" {
                     let project = self.project.as_ref().ok_or("Workspace closed")?;
-                    let result = agent.step(project, &a.answer);
+                    let result = if agent.service_result {
+                        Ok(Some(a.answer.clone()))
+                    } else {
+                        agent.step(project, &a.answer)
+                    };
                     match result {
                         Ok(Some(summary)) => {
                             a.answer = summary;
@@ -525,18 +551,54 @@ impl Engine {
         Ok(())
     }
     fn poll(&mut self) -> Result<bool> {
+        if self
+            .git
+            .as_ref()
+            .is_some_and(|job| job.handle.is_finished())
+            && let Some(job) = self.git.take()
+        {
+            let result = job
+                .handle
+                .join()
+                .unwrap_or_else(|_| {
+                    Err("Git worker stopped. Refresh to check the repository.".into())
+                })
+                .and_then(|repo| {
+                    if self.view.epoch != job.epoch {
+                        return Err("Workspace changed. Refresh Git.".into());
+                    }
+                    if let Some(path) = job.worktree {
+                        self.mount(path.into())?;
+                    } else {
+                        self.view.repo = Some(repo);
+                        if job.changed {
+                            self.reindex()?;
+                        }
+                    }
+                    Ok(())
+                });
+            self.view.git_result = Some(result.err().unwrap_or_else(|| "Git updated".into()));
+            return Ok(true);
+        }
         let mut terminal_changed = self.hub.poll(&self.db, &mut self.view);
-        if let Some(console) = &mut self.console {
-            let (bytes, exit) = console.poll();
-            terminal_changed |= !bytes.is_empty() || exit.is_some();
-            self.view.bytes = bytes;
-            if let Some(reason) = exit {
-                self.view.exit = Some(reason);
-                self.console = None;
-                self.view.terminal = None;
+        for (id, shell) in &mut self.consoles {
+            let (bytes, exit) = shell.poll();
+            if !bytes.is_empty() {
+                self.view.chunks.push((*id, bytes));
+            }
+            if let Some(exit) = exit
+                && let Some(tab) = self.view.terminals.iter_mut().find(|tab| tab.id == *id)
+            {
+                tab.exit = Some(exit);
+                terminal_changed = true;
             }
         }
-
+        self.consoles.retain(|id, _| {
+            self.view
+                .terminals
+                .iter()
+                .any(|t| t.id == *id && t.exit.is_none())
+        });
         if let Some(runtime) = &mut self.runtime {
             let used =
                 self.view.port == self.view.library.port.to_string() && self.active.is_some();
@@ -569,6 +631,26 @@ impl Engine {
                     }
                     a.answer.push_str(&s);
                     dirty = true
+                }
+                Ok(Event::Activity(detail)) => {
+                    if let Some(agent) = &mut self.agent {
+                        agent.task.log.push(detail.clone());
+                        self.view.status = detail;
+                        self.refresh()?;
+                    }
+                    return Ok(true);
+                }
+                Ok(Event::Proposal(changes, summary)) => {
+                    let agent = self.agent.as_mut().ok_or("Agent stopped")?;
+                    if let Err(e) =
+                        changes.validate(&self.project.as_ref().ok_or("Project closed")?.root)
+                    {
+                        return self.finish(&e).map(|_| true);
+                    }
+                    agent.task.changes = changes;
+                    agent.service_result = true;
+                    a.answer = summary;
+                    return self.finish("Complete").map(|_| true);
                 }
                 Ok(Event::Models(names)) => {
                     self.view.connected = true;
@@ -652,43 +734,68 @@ impl Engine {
                 }
             }
 
+            Action::Appearance(settings) => {
+                let data =
+                    serde_json::to_string(&settings).map_err(|_| "Cannot save appearance")?;
+                if data.len() > 512 {
+                    return Err("Unexpected appearance settings".into());
+                }
+                self.db.sql(&format!(
+                    "INSERT OR REPLACE INTO appearance VALUES(1,{})",
+                    q(&data)
+                ))?;
+                self.view.appearance = Some(settings);
+                return Ok(false);
+            }
             Action::Terminal(op) => {
                 use mata_shared::TermInput::*;
+                let active = |id| {
+                    self.view
+                        .terminals
+                        .iter()
+                        .any(|tab| tab.root == self.view.root && tab.id == id)
+                };
                 match op {
-                    Start(owner)
-                        if current == owner && self.view.mode == 1 && self.console.is_none() =>
-                    {
+                    Start(owner, dir, profile) if owner == current && self.view.mode == 1 => {
                         let p = self.project.as_ref().ok_or("Open a project first")?;
-                        self.console = Some(crate::terminal::Console::start(&p.root)?);
+                        let cwd = crate::files::folder(p, &dir)?;
+                        let console = crate::terminal::Console::start(&cwd, &profile)?;
                         self.sequence += 1;
-                        self.view.terminal = Some(self.sequence);
-                        self.view.exit = None;
+                        self.consoles.insert(self.sequence, console);
+                        self.view.terminals.push(mata_shared::ShellTab {
+                            id: self.sequence,
+                            root: self.view.root.clone(),
+                            dir,
+                            profile,
+                            exit: None,
+                        });
                     }
-                    Text(id, text) if self.view.mode == 1 && self.view.terminal == Some(id) => {
-                        self.console
-                            .as_ref()
+                    Text(id, text) if self.view.mode == 1 && active(id) => {
+                        self.consoles
+                            .get(&id)
                             .ok_or("Terminal closed")?
                             .write(text)?;
                         return Ok(false);
                     }
-                    Resize(id, rows, cols) if self.view.terminal == Some(id) => {
-                        self.console
-                            .as_ref()
-                            .ok_or("Terminal closed")?
-                            .resize(rows, cols)?;
+                    Resize(id, rows, cols) if active(id) => {
+                        if let Some(shell) = self.consoles.get(&id) {
+                            shell.resize(rows, cols)?
+                        }
                         return Ok(false);
                     }
-                    Close(id) if self.view.terminal == Some(id) => {
-                        self.console = None;
-                        self.view.terminal = None;
-                        self.view.exit = Some("Closed".into());
+                    Close(id) if active(id) => {
+                        self.consoles.remove(&id);
+                        self.view.terminals.retain(|t| t.id != id);
                     }
-                    _ => return Err("Terminal session changed".into()),
+                    _ => return Err("Terminal session changed.".into()),
                 }
             }
-            Action::CloseFile => self.view.file = None,
+            Action::CloseFile => self.view.file = self.view.side.take(),
             Action::RequestCheck(filter)
-                if self.view.mode == 1 && self.checks.run.is_none() && self.active.is_none() =>
+                if self.git.is_none()
+                    && self.view.mode == 1
+                    && self.checks.run.is_none()
+                    && self.active.is_none() =>
             {
                 let project = self.project.as_ref().ok_or("Open a project first")?;
                 let task = load_task(&self.db, current)?;
@@ -755,7 +862,11 @@ impl Engine {
                 self.view.line = None;
 
                 let project = self.project.as_ref().ok_or("Open a project first")?;
-                self.view.file = Some((path.clone(), project.read(&path)?));
+                let data = project.read(&path)?;
+                if self.view.side.as_ref().is_some_and(|f| f.0 == path) {
+                    self.view.side = self.view.file.take();
+                }
+                self.view.file = Some((path, data));
             }
             Action::Attach => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -875,6 +986,7 @@ impl Engine {
                     self.finish("Stopped")?
                 }
             }
+            _ if self.git.is_some() => return Err("Wait for the Git operation to finish.".into()),
             _ if self.active.is_some() || self.checks.run.is_some() => {
                 return Err("Another request is running".into());
             }
@@ -924,17 +1036,99 @@ impl Engine {
                 self.open(self.view.mode, next)?;
                 self.view.status = "Branched here · original preserved".into();
             }
-            Action::Save(t, path, base, draft) if t == current && self.view.mode == 1 => {
-                let p = self.project.as_ref().ok_or("Open a project first")?;
-                if !self.view.file.as_ref().is_some_and(|f| f.0 == path) {
-                    return Err("Select the file again.".into());
-                }
-                crate::review::save(p, &path, &base, &draft)?;
+            Action::CloseProject(epoch) if epoch == self.view.epoch && self.view.mode == 1 => {
+                self.project = None;
+                self.view.epoch += 1;
+                self.view.project = None;
+                self.view.file = None;
+                self.view.side = None;
                 self.view.repo = None;
+                self.view.files.clear();
+                self.view.folders.clear();
+                self.view.root.clear();
                 self.checks.pending = None;
-                self.view.saved = Some(path.clone());
-                self.view.status = format!("Saved {path}");
-                self.refresh_file();
+                self.open(1, Thread(0))?;
+            }
+            Action::Files(epoch, op) if epoch == self.view.epoch && self.view.mode == 1 => {
+                use mata_shared::FileAction::*;
+                let p = self.project.as_ref().ok_or("Open a folder first")?;
+                if let Context(name) = op {
+                    self.view.attachment = Some(crate::files::context(p, &name)?);
+                } else {
+                    let result = crate::files::execute(p, &op);
+                    if !matches!(op, Reveal(_)) {
+                        self.checks.pending = None;
+                        if !matches!(op, Refresh) {
+                            self.view.repo = None
+                        }
+                        if let Ok(list) = &result {
+                            for (name, _) in [&mut self.view.file, &mut self.view.side]
+                                .into_iter()
+                                .flatten()
+                            {
+                                for (from, to) in list {
+                                    if !from.is_empty()
+                                        && (name == from || name.starts_with(&format!("{from}/")))
+                                    {
+                                        *name = format!("{to}{}", &name[from.len()..]);
+                                    }
+                                }
+                            }
+                        }
+                        self.reindex()?;
+                        if let Create(path, false) = op
+                            && result.is_ok()
+                        {
+                            self.act(Action::Read(path))?;
+                        }
+                    }
+                    self.view.fs_result = Some(result);
+                }
+            }
+            Action::Side(epoch, name) if epoch == self.view.epoch && self.view.mode == 1 => {
+                let project = self.project.as_ref().ok_or("Open a folder first")?;
+                if let Some(name) = name {
+                    if self.view.file.as_ref().is_none_or(|f| f.0 == name) {
+                        self.act(Action::Read(name))?;
+                    } else {
+                        self.view.side = Some((name.clone(), project.read(&name)?));
+                    }
+                } else {
+                    self.view.side = None;
+                }
+            }
+            Action::Save(t, edits) if t == current && self.view.mode == 1 => {
+                let p = self.project.as_ref().ok_or("Open a project first")?;
+                let mut ready = Vec::new();
+                for (path, base, draft) in edits {
+                    let disk = p.read(&path)?;
+                    if disk != base {
+                        self.view.conflict = Some((path.clone(), disk));
+                        return Err(format!(
+                            "{path} changed on disk. Compare the versions before saving."
+                        ));
+                    }
+                    let next = crate::review::prepare_save(p, &path, &base, &draft)?;
+                    ready.push((path, base, next));
+                }
+                for (path, base, next) in ready {
+                    crate::review::save_prepared(p, &path, base, next.clone())?;
+                    self.view.repo = None;
+                    self.checks.pending = None;
+                    for (name, data) in [&mut self.view.file, &mut self.view.side]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if name == &path {
+                            data.clone_from(&next);
+                        }
+                    }
+                    self.view.saved.push((path, next));
+                }
+                self.view.status = match self.view.saved.as_slice() {
+                    [(path, _)] => format!("Saved {path}"),
+                    items => format!("Saved {} files", items.len()),
+                };
                 self.refresh()?;
             }
             Action::Git(t, op) if self.view.mode == 1 && current == t => {
@@ -946,17 +1140,22 @@ impl Engine {
                         "Finish the proposal and pending check before changing branches.".into(),
                     );
                 }
-                if let Worktree(ref path) = op {
-                    crate::git::execute(p, self.view.repo.as_ref(), op.clone())?;
-                    self.mount(path.into())?;
-                    return Ok(true);
-                }
-                let repo = crate::git::execute(p, self.view.repo.as_ref(), op)?;
-                self.view.repo = Some(repo);
-                self.view.status = "Git updated".into();
-                if changes_tree {
-                    self.reindex()?;
-                }
+                let worktree = if let Worktree(path) = &op {
+                    Some(path.clone())
+                } else {
+                    None
+                };
+                let project = p.clone();
+                let previous = self.view.repo.clone();
+                self.git = Some(GitJob {
+                    epoch: self.view.epoch,
+                    worktree,
+                    changed: changes_tree,
+                    handle: std::thread::spawn(move || {
+                        crate::git::execute(&project, previous.as_ref(), op)
+                    }),
+                });
+                return Ok(false);
             }
             Action::Edit(t, p, m, goal) if self.view.mode == 1 && current == t => {
                 self.start_edit(t, p, m, goal, String::new())?
@@ -1226,7 +1425,13 @@ impl Engine {
             values.remove("stream");
             values.remove("stream_options");
         }
-        let details = format!("127.0.0.1:{port} · {count} messages\n{parameters}");
+        let service = std::env::var_os("MATA_OPENCODE")
+            .filter(|_| self.agent.is_some() && matches!(intent, Intent::Edit));
+        let details = if service.is_some() {
+            format!("Local coding service 2.6.6 · 127.0.0.1:{port} · {model}")
+        } else {
+            format!("127.0.0.1:{port} · {count} messages\n{parameters}")
+        };
         self.db.sql(&format!(
             "INSERT INTO provenance VALUES({},{})",
             turn.0,
@@ -1237,7 +1442,31 @@ impl Engine {
             let group = compare::Batch::new(&self.db, turn.0, port, body, models)?;
             return self.start_candidate(group, 0);
         }
-        let request = Request::start(port, Some(body)).inspect_err(|_| {
+        let request = if let (Some(bin), Some(agent), Some(project)) =
+            (service, self.agent.as_ref(), self.project.as_ref())
+        {
+            let context = self
+                .view
+                .available
+                .iter()
+                .find(|m| m.request == model)
+                .and_then(|m| m.context)
+                .unwrap_or(8192);
+            Ok(crate::opencode::start(
+                bin.into(),
+                project.clone(),
+                agent.task.changes.clone(),
+                agent.service_prompt(),
+                crate::opencode::Model {
+                    port,
+                    id: model.clone(),
+                    context,
+                },
+            ))
+        } else {
+            Request::start(port, Some(body))
+        }
+        .inspect_err(|_| {
             let _ = self.db.sql(&format!(
                 "UPDATE turns SET state='Failed to start' WHERE id={}",
                 turn.0
@@ -1306,8 +1535,10 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
                 break;
             }
             e.view.git_result = None;
-            e.view.saved = None;
-            e.view.bytes.clear();
+            e.view.saved.clear();
+            e.view.conflict = None;
+            e.view.chunks.clear();
+            e.view.fs_result = None;
             e.view.restore = false;
             e.view.line = None;
             e.view.import_notice = None;
@@ -1315,7 +1546,11 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             e.view.attachment = None;
         }
         let result = match rx.recv_timeout(
-            if e.active.is_some() || e.checks.run.is_some() || e.console.is_some() {
+            if e.git.is_some()
+                || e.active.is_some()
+                || e.checks.run.is_some()
+                || !e.consoles.is_empty()
+            {
                 Duration::from_millis(22)
             } else if e.runtime.is_some() || e.view.catalog.busy {
                 Duration::from_millis(200)
@@ -1324,20 +1559,33 @@ pub fn run(path: String, rx: Receiver<Action>, tx: SyncSender<Result<View>>) {
             },
         ) {
             Ok(Action::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(job) = e.git.take() {
+                    let _ = job.handle.join();
+                }
                 let _ = e.act(Action::Quit);
                 break;
             }
             Ok(a @ Action::Git(..)) => {
                 let result = e.act(a);
-                e.view.git_result = Some(match &result {
-                    Ok(_) => "Git updated".to_owned(),
-                    Err(s) => s.clone(),
-                });
+                if let Err(err) = &result {
+                    e.view.git_result = Some(err.clone())
+                }
                 result
             }
             Ok(a) => e.act(a),
             Err(_) => e.poll(),
         };
+        // PTY bytes do not invalidate the transcript or repository state.
+        if !e.view.chunks.is_empty() {
+            let packet = View {
+                chunks: std::mem::take(&mut e.view.chunks),
+                ..View::default()
+            };
+            if tx.send(Ok(packet)).is_err() {
+                let _ = e.act(Action::Quit);
+                break;
+            }
+        }
         changed = result.unwrap_or_else(|s| {
             e.view.status = s;
             true

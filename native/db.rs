@@ -82,6 +82,7 @@ impl Db {
         if v[0][0] != "5" {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
         }
+        db.sql("CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS turns_thread_id ON turns(thread,id);
         CREATE INDEX IF NOT EXISTS threads_project ON threads(mode,project,id)")?;
