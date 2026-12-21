@@ -47,6 +47,11 @@ const shot=async name=>{await page.waitForTimeout(200);await page.screenshot({pa
 try{
  page=await open()
  await shot('launch')
+ assert.equal(await page.locator('.sessions .projects').isVisible(),false)
+ await page.evaluate(()=>window.addEventListener('contextmenu',e=>{window.mataRightClick=e.defaultPrevented},{once:true}))
+ await page.locator('.intro h1').click({button:'right'})
+ assert.equal(await page.evaluate(()=>window.mataRightClick),true)
+ assert.equal(await page.locator('.session-menu').count(),0)
  await page.locator('nav .row').first().click({button:'right'})
  await page.locator('.session-menu button').first().click()
  await page.fill('#rename-row','Local conversation')

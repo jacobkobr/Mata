@@ -172,7 +172,7 @@ impl Db {
         let scope = if mode == 1 {
             // Include the current folder, open roots and recently used projects.
             format!(
-                "(project={} OR project IN (SELECT path FROM workspace_roots) OR project IN (SELECT project FROM conversation_activity WHERE mode=1 AND project!='' GROUP BY project ORDER BY max(sent) DESC,max(last_turn) DESC,max(id) DESC LIMIT 13))",
+                "(project='' OR project={} OR project IN (SELECT path FROM workspace_roots) OR project IN (SELECT project FROM conversation_activity WHERE mode=1 AND project!='' GROUP BY project ORDER BY max(sent) DESC,max(last_turn) DESC,max(id) DESC LIMIT 13))",
                 q(project)
             )
         } else {

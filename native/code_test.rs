@@ -233,6 +233,25 @@ fn persistent_workspace_session_boundaries() -> Result<()> {
     assert_eq!(e.view.section, "Test’s section");
     assert_eq!(e.view.draft, "unsent");
     assert_eq!(e.view.root, left.to_string_lossy());
+    let loose = e
+        .view
+        .list
+        .iter()
+        .find(|s| s.project.is_empty())
+        .unwrap()
+        .thread;
+    e.act(Action::Open(1, loose))?;
+    assert_eq!(e.view.thread, loose);
+    assert!(e.project.is_none() && e.view.root.is_empty());
+    assert_eq!(e.view.roots.len(), 2);
+    e.workspace(Root::Select(left.to_string_lossy().into()))?;
+    assert_eq!(e.view.thread, first);
+    e.workspace(Root::NewTask(String::new()))?;
+    assert_ne!(e.view.thread, loose);
+    assert!(e.project.is_none() && e.view.root.is_empty());
+    assert_eq!(e.view.roots.len(), 2);
+    e.act(Action::Open(1, first))?;
+    assert_eq!(e.view.draft, "unsent");
     e.workspace(Root::Remove(right.to_string_lossy().into()))?;
     assert!(
         e.workspace(Root::Select(right.to_string_lossy().into()))

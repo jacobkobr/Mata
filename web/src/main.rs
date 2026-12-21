@@ -744,20 +744,6 @@ fn sidebar(u: Ui) -> impl IntoView {
             on:input=move|e|{let s=event_target_value(&e);u.search.set(s.clone());send(Cmd::Search(s))}/>
         <button aria-label="Close search" title="Close search (Esc)" on:click=move |_|menu::close_search(u)>{icon!("x")}</button>
     </div>
-    <div class="projects" hidden=move||project()||archive()||searching()>
-    {move||u.state.with(|s|s.mode==1 && s.project.is_none()&&!s.roots.is_empty()).then(||sessions::roots(u))}
-    <button class="new" on:click=move |_|{u.files.set(true);if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Folder)}else{u.notice.set("Save or discard open edits before changing projects.".into())}}>{icon!("folder-open")}"Open folder"</button>
-    <details class="recent-folders" hidden=move||u.state.with(|s|s.recent.is_empty())>
-    <summary>"Recent folders"</summary>
-    {move||u.state.with(|s|s.recent.iter().map(|(t,path,n)|{
-       let id=*t;
-       let name=path.rsplit(['\\','/']).next().unwrap_or(path).to_owned();
-       view!{<button class="project resume" title=path.clone() on:click=move |_|{
-           if u.space.dirty.with_untracked(|paths|paths.is_empty()){send(Cmd::Resume(id))}else{u.notice.set("Save or discard open edits before changing projects.".into())}
-       }>{icon!("folder")}<span>{name}</span><small>{n.to_string()}</small></button>}
-    }).collect_view())}
-    </details>
-    </div>
     {sessions::list(u)}
     </div>
     <div class="side-footer"><button class="settings" title="Settings" on:click=move |_|u.modal.set("appearance")>{icon!("settings-2")}"Settings"</button>

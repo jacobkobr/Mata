@@ -432,8 +432,18 @@ try{
     await click(row(name)+' .session-more')
     await waitFor('.session-menu')
  }
- await waitFor('.workspace-root')
+ await waitFor('.tree-wrap .workspace-root')
  assert.equal((await app.$$('.tree-wrap .root-open')).length,2)
+ // Observe actual WebView contextmenu events without suppressing them in the test.
+ for(const selector of ['main header','.tree-head strong','#draft']){
+    await app.execute(()=>{
+      window.mataRightClick=null
+      window.addEventListener('contextmenu',e=>{window.mataRightClick=e.defaultPrevented},{once:true})
+    })
+    await app.$(selector).click({button:'right'})
+    await app.waitUntil(()=>app.execute(()=>window.mataRightClick!==null))
+    assert.equal(await app.execute(()=>window.mataRightClick),true,selector)
+ }
  await click('.tree-row[title="lib.rs"]')
  await click('.tree-row[title="src"]')
  await click('.tree-row[title="src/lib.rs"]')
@@ -494,7 +504,34 @@ try{
  await click(row('First task')+' .row')
  await selected('pigment')
  assert.deepEqual(await folders(),beforeSwitch)
+ const workspace='.sessions .workspace-folders'
+ const activeRoot=workspace+' .root-open[aria-pressed=true]'
+ await waitFor(activeRoot)
+ assert.equal(await app.$(activeRoot).getText(),'pigment')
+ assert.equal((await app.$$(workspace+' .root-open')).length,2)
+ await click(workspace+' .workspace-toggle')
+ await app.$(activeRoot).waitForDisplayed({reverse:true})
+ await waitFor(row('First task'))
+ await click(workspace+' .workspace-toggle')
+ await waitFor(activeRoot)
  await capture('folder-sessions')
+ for(const theme of ['dark','light']){
+    await click('[title="Project switcher"]')
+    await waitFor('[role=dialog] .gitbuttons .primary')
+    assert.equal(await app.$('.app.dark').isExisting(),theme==='dark')
+    const sizes=await app.execute(()=>[...document.querySelectorAll('[role=dialog]>.gitbuttons>button')].map(button=>{
+       const style=getComputedStyle(button)
+       return {height:button.clientHeight,width:button.clientWidth,content:button.scrollWidth,
+               padding:[style.paddingLeft,style.paddingRight,style.paddingTop,style.paddingBottom].map(parseFloat)}
+    }))
+    assert.equal(sizes.length,3)
+    for(const {height,width,content,padding:[left,right,top,bottom]} of sizes){
+       assert.ok(height>=36 && left>=12 && right>=12 && top>=7 && bottom>=7 && content<=width)
+    }
+    await capture('projects-'+theme)
+    await click('[role=dialog] .close')
+    await chooseMenu('View','Toggle theme')
+ }
  await chooseMenu('File','Open file')
  await waitFor('#quick')
  await app.keys('Escape')
@@ -521,6 +558,32 @@ try{
  await click('.explorer-open')
  await waitFor('.tree-row[title="src"]')
  assert.equal((await app.$$('.tree-wrap .root-open')).length,2)
+ // Reproduce the transition from no folder to a project and back to Sessions.
+ await click('.tree-wrap .workspace-root.selected .root-remove')
+ await app.$('.projectbar').waitForDisplayed({reverse:true})
+ await waitFor(workspace+' .root-open')
+ await app.$('#draft').setValue('folderless draft')
+ await click(workspace+' .root-open')
+ await selected('pigment')
+ await showSessions()
+ await waitFor(activeRoot)
+ await waitFor('.projects .new')
+ await waitFor('.recent-folders summary')
+ const loose='.task-group:has([title="New task in No folder"])'
+ await waitFor(loose+' .row')
+ await capture('workspace-after-open')
+ await click(loose+' .row')
+ await app.$('.projectbar').waitForDisplayed({reverse:true})
+ assert.equal(await app.$('#draft').getValue(),'folderless draft')
+ await waitFor(workspace+' .root-open')
+ await click(workspace+' .root-open')
+ await selected('pigment')
+ await showSessions()
+ await click(loose+' .group-new')
+ await app.$('.projectbar').waitForDisplayed({reverse:true})
+ assert.equal(await app.$('#draft').getValue(),'')
+ assert.equal((await app.$$(loose+' .row')).length,2)
+ await waitFor(workspace+' .root-open')
  console.log('Multi-folder and session checks passed',profile)
  }else if(terminalTest){
  const alive=pid=>{

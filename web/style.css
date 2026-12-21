@@ -33,7 +33,7 @@ kbd{font:11px Geist;color:var(--muted)}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:.92}
 .search:hover{background:var(--hover);border-radius:9px}
 .section{font-size:12px;font-weight:530;color:var(--muted);padding:27px 11px 9px}
-nav{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}
+.session-scroll{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .row{font-weight:405;min-height:35px;margin-bottom:2px}
 .row .icon svg{width:15px;height:15px;color:var(--muted)}
 .row.selected{background:var(--active);color:var(--ink);font-weight:510}
@@ -205,6 +205,8 @@ summary{cursor:pointer}
 .gitnotice.quiet{color:var(--muted)}
 .source p{line-height:1.55;color:var(--mid)}
 .gitbuttons{flex-wrap:wrap;padding:7px 0}
+[role=dialog]>.gitbuttons>button{min-height:36px;padding:8px 14px;gap:8px;font-size:13px}
+[role=dialog]>.gitbuttons svg{width:16px;height:16px}
 .gitbuttons strong{flex:1;overflow:hidden;text-overflow:ellipsis}
 .source button,.gitdetail button{font-size:13px;padding:7px 10px;min-height:32px}
 .source .plain{padding:4px}
@@ -578,7 +580,12 @@ header{gap:2px;padding:0 6px}
 .match-tools .search-go{background:var(--card)}
 .session-entry:hover:not(.selected){background:color-mix(in srgb,var(--ink) 5%,transparent)}
 .workspace-folders{margin-top:8px;padding:3px 0 8px;overflow:auto;max-height:25vh;flex:none;scrollbar-width:thin}
-.root-heading{justify-content:space-between;padding:2px 0 4px 6px}
+.root-heading{justify-content:space-between;padding:2px 0 4px}
+.root-heading .workspace-toggle{width:auto;gap:5px;padding:0 8px;font-size:13px;font-weight:600}
+.root-heading .workspace-toggle svg{width:13px;height:13px}
+.workspace-toggle[aria-expanded=false] .icon{transform:rotate(-90deg)}
+.projects .workspace-folders{max-height:none;overflow:visible;padding-bottom:0}
+.projects .recent-folders{max-height:none;overflow:visible}
 .root-heading button{margin:0}
 .workspace-root .root-open{justify-content:flex-start;font-size:13px;min-height:32px}
 .workspace-root .root-remove svg{width:14px;height:14px}
@@ -717,8 +724,8 @@ main{background:var(--paper);border-top-left-radius:12px;border-left:1px solid v
 .sessions>.search:focus-within{outline:1px solid var(--line);outline-offset:-1px}
 .sessions>.search button{width:26px;height:26px;flex:none}
 .archive-back{margin-top:6px;font-weight:550}
-.sessions nav{margin-top:17px;scrollbar-color:var(--line) transparent}
-.sessions>.search:not([hidden])~nav,.archive-back:not([hidden])+nav{margin-top:6px}
+.sessions nav{margin-top:17px}
+.sessions>.search:not([hidden])~.session-scroll nav,.archive-back:not([hidden])+.session-scroll nav{margin-top:6px}
 .sessions .section-name,.group-heading{color:var(--muted);font-size:13px;font-weight:600}
 .dark .sessions .section-name,.dark .group-heading{color:#a2a2a8}
 .sessions .section-name{padding:5px 8px 4px}

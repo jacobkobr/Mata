@@ -1,3 +1,6 @@
+// Suppress WebView menus without stopping session, file or editor handlers.
+window.addEventListener('contextmenu', event => event.preventDefault(), {capture: true})
+
 // The Playwright harness supplies the same two bindings before page load.
 window.mataEditorDirty = dirty => {
   if (window.__TAURI__) window.__TAURI__.core.invoke("editor_dirty",{dirty})

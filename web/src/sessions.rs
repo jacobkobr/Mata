@@ -29,21 +29,48 @@ pub fn workspace(u: Ui, op: Root) {
     send(Cmd::Workspace(u.state.with_untracked(|s| s.epoch), op))
 }
 pub fn roots(u: Ui) -> impl IntoView {
+    folder_list(u, ())
+}
+fn projects(u: Ui) -> impl IntoView {
+    let recent = Memo::new(move |_| u.state.with(|s| s.recent.clone()));
+    let controls = view! {
+        <button class="new" on:click=move |_|explorer::browse(u)>{icon!("folder-open")}"Open folder"</button>
+        <details class="recent-folders" hidden=move||recent.with(Vec::is_empty)>
+            <summary>"Recent folders"</summary>
+            {move||recent.with(|rows|rows.iter().map(|(t,path,n)|{
+                let id=*t;
+                let name=label(path).to_owned();
+                view!{<button class="project resume" title=path.clone() on:click=move |_|{
+                    if allowed(u){send(Cmd::Resume(id))}
+                }>{icon!("folder")}<span>{name}</span><small>{n.to_string()}</small></button>}
+            }).collect_view())}
+        </details>
+    };
+    folder_list(u, controls)
+}
+fn folder_list(u: Ui, extra: impl IntoView) -> impl IntoView {
+    let expanded = RwSignal::new(true);
+    let folders = Memo::new(move |_| u.state.with(|s| (s.root.clone(), s.roots.clone())));
     view! {
         <div class="workspace-folders">
-            <div class="root-heading"><strong>"Workspace"</strong>
-            <button title="Add folders to workspace" aria-label="Add folders to workspace" on:click=move |_|workspace(u,Root::AddFolders)>{icon!("plus")}</button></div>
-            {move||u.state.with(|s|s.roots.iter().map(|path|{
+            <div class="root-heading">
+            <button class="workspace-toggle" aria-expanded=move||expanded.get().to_string()
+                on:click=move |_|expanded.update(|v|*v = !*v)>"Workspace"{icon!("chevron-down")}</button>
+            <button title="Add folders to workspace" aria-label="Add folders to workspace" on:click=move |_|{expanded.set(true);workspace(u,Root::AddFolders)}>{icon!("plus")}</button></div>
+            <div hidden=move||!expanded.get()>
+            {move||folders.with(|(current,paths)|paths.iter().map(|path|{
                 let path=path.clone();
                 let root=path.clone();let other=path.clone();
-                let selected=s.root==path;
-                let text=folder_label(&path,&s.roots);
+                let selected=*current==path;
+                let text=folder_label(&path,paths);
                 view!{<div class="workspace-root" class:selected=selected>
                 <button class="root-open" title=path.clone() aria-pressed=selected.to_string() on:click=move |_|{
                     if !selected {workspace(u,Root::Select(root.clone()))}
                 }>{if selected{icon!("folder-open").into_any()}else{icon!("folder").into_any()}}<span>{text}</span></button>
                 <button class="root-remove" title="Remove from workspace" aria-label=format!("Remove {} from workspace",label(&path)) on:click=move |_|workspace(u,Root::Remove(other.clone()))>{icon!("x")}</button></div>}
             }).collect_view())}
+            {extra}
+            </div>
         </div>
     }
 }
@@ -151,6 +178,10 @@ pub fn list(u: Ui) -> impl IntoView {
     view! {
         <button class="archive-back" hidden=move||!u.state.with(|s|s.archive_view)
           on:click=move |_|send(Cmd::ArchiveView(false)) title="Back to recent conversations">{icon!("arrow-left")}"Archived"</button>
+        <div class="session-scroll">
+        <div class="projects" hidden=move||u.show_search.get()||u.state.with(|s|s.archive_view)>
+            {projects(u)}
+        </div>
         <nav aria-label="Conversations">
         {move||rows.with(|_|u.state.with_untracked(|s|{
             if s.mode==0 {
@@ -158,7 +189,7 @@ pub fn list(u: Ui) -> impl IntoView {
                 {s.list.is_empty().then(||view!{<small>"No results"</small>})}</div>}.into_any()
             }
             let mut paths=s.roots.clone();
-            for path in s.recent.iter().map(|r|&r.1).chain(std::iter::once(&s.root)) {
+            for path in s.recent.iter().map(|r|&r.1).chain(s.list.iter().map(|r|&r.project)) {
                 if !paths.contains(path){paths.push(path.clone())}
             }
             // Folder order follows conversation activity, even across workspace switches.
@@ -194,6 +225,7 @@ pub fn list(u: Ui) -> impl IntoView {
             </div>}.into_any()
         }))}
         </nav>
+        </div>
         {move||u.session_menu.get().then(||menu(u))}
     }
 }

@@ -199,6 +199,34 @@ impl Engine {
         self.view.output = None;
         self.open(1, t)
     }
+    // Opening a folderless task leaves every workspace folder available.
+    fn leave_project(&mut self, remove_root: bool) -> Result<()> {
+        if self.git.is_some() || self.checks.run.is_some() || self.active.is_some() {
+            return Err("Finish running work first.".into());
+        }
+        if remove_root {
+            self.db.sql(&format!(
+                "DELETE FROM workspace_roots WHERE path={}",
+                q(&self.view.root)
+            ))?;
+        }
+        self.project = None;
+        self.view.epoch += 1;
+        self.search = None;
+        self.view.searching = false;
+        self.view.search_spec = Default::default();
+        self.view.search_result.clear();
+        self.view.matches.clear();
+        self.view.project = None;
+        self.view.file = None;
+        self.view.side = None;
+        self.view.repo = None;
+        self.view.files.clear();
+        self.view.folders.clear();
+        self.view.root.clear();
+        self.checks.pending = None;
+        Ok(())
+    }
     fn refresh_file(&mut self) {
         if let Some(project) = &self.project {
             for slot in [&mut self.view.file, &mut self.view.side] {
@@ -803,6 +831,12 @@ impl Engine {
                     self.add_folders(dirs)?;
                 }
             }
+            NewTask(root) if root.is_empty() => {
+                if self.project.is_some() {
+                    self.leave_project(false)?;
+                }
+                self.create(1)?;
+            }
             NewTask(root)
                 if member(&root) || self.view.recent.iter().any(|(_, r, _)| r == &root) =>
             {
@@ -1138,7 +1172,12 @@ impl Engine {
                     .unwrap()
                     .project
                     .clone();
-                self.mount_thread(path.into(), t)?;
+                if path.is_empty() {
+                    self.leave_project(false)?;
+                    self.open(1, t)?;
+                } else {
+                    self.mount_thread(path.into(), t)?;
+                }
             }
             Action::Open(m, t) => self.open(m, t)?,
             Action::New(m) => self.create(m)?,
@@ -1295,28 +1334,7 @@ impl Engine {
                 self.workspace(op)?
             }
             Action::CloseProject(epoch) if epoch == self.view.epoch && self.view.mode == 1 => {
-                if self.git.is_some() || self.checks.run.is_some() || self.active.is_some() {
-                    return Err("Finish running work first.".into());
-                }
-                self.db.sql(&format!(
-                    "DELETE FROM workspace_roots WHERE path={}",
-                    q(&self.view.root)
-                ))?;
-                self.project = None;
-                self.view.epoch += 1;
-                self.search = None;
-                self.view.searching = false;
-                self.view.search_spec = Default::default();
-                self.view.search_result.clear();
-                self.view.matches.clear();
-                self.view.project = None;
-                self.view.file = None;
-                self.view.side = None;
-                self.view.repo = None;
-                self.view.files.clear();
-                self.view.folders.clear();
-                self.view.root.clear();
-                self.checks.pending = None;
+                self.leave_project(true)?;
                 self.open(1, Thread(0))?;
             }
             Action::Files(epoch, op) if epoch == self.view.epoch && self.view.mode == 1 => {
