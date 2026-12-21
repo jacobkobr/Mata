@@ -219,9 +219,7 @@ pub fn select(u: Ui, item: &str) {
         ">New chat" => send(Cmd::New(0)),
         ">Open file" => open(u, false),
         ">Search project" => {
-            u.git_visible.set(false);
-            u.right_hidden.set(false);
-            u.find.set(true);
+            explorer::view_panel(u, "Search");
             request_animation_frame(|| {
                 if let Some(el) = document()
                     .get_element_by_id("grep")

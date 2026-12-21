@@ -110,7 +110,7 @@ fn item(u: Ui, s: &Snapshot, row: &Session) -> impl IntoView + use<> {
             if !cross || allowed(u){send(Cmd::Open(mode,id))}
         }>
         {if row.pinned{view!{<span class="pinned" title="Pinned">"★"</span>}.into_any()}else{icon!("message-square").into_any()}}
-        <span class="session-name">{caption.clone()}</span>
+        {row.unread.then(||view!{<i class="unread-dot" title="Unread"></i>})}<span class="session-name">{caption.clone()}</span>
         {(!state.is_empty()).then(||view!{<span class="session-state">{state.to_owned()}</span>})}</button>
         <button class="session-more" title="Session actions" aria-label=format!("Actions for {caption}") aria-haspopup="menu"
           on:click=move|e|{
@@ -147,7 +147,7 @@ pub fn list(u: Ui) -> impl IntoView {
         <nav aria-label="Conversations">
         {move||rows.with(|_|u.state.with_untracked(|s|{
             if s.mode==0 {
-                return view!{<div>{s.list.iter().map(|r|item(u,s,r)).collect_view()}
+                return view!{<div>{grouped(u,s,s.list.iter().collect())}
                 {s.list.is_empty().then(||view!{<small>"No results"</small>})}</div>}.into_any()
             }
             let mut paths=vec![s.root.clone()];
@@ -177,7 +177,7 @@ pub fn list(u: Ui) -> impl IntoView {
                             if active {send(Cmd::New(1))}else{workspace(u,Root::NewTask(new_path.clone()))}
                         }>{icon!("plus")}</button>
                         </div>
-                        <div hidden=hidden>{rows.into_iter().map(|row|item(u,s,row)).collect_view()}</div>
+                        <div hidden=hidden>{grouped(u,s,rows)}</div>
                     </section>})
                 }).collect_view()}
                 {s.list.is_empty().then(||view!{<small>"No results"</small>})}
@@ -240,4 +240,198 @@ pub fn dialog(u: Ui) -> impl IntoView {
         <footer><button on:click=move |_|u.modal.set("")>"Cancel"</button>
         <button class="primary" on:click=move |_|save()>{if delete{"Delete"}else{"Save"}}</button></footer>
     }
+}
+
+use mata_shared::SessionAction as Op;
+
+pub fn copy(u: Ui, text: String) {
+    let result = window().navigator().clipboard().write_text(&text);
+    wasm_bindgen_futures::spawn_local(async move {
+        if wasm_bindgen_futures::JsFuture::from(result).await.is_err() {
+            u.notice.set("Could not copy to the clipboard.".into())
+        }
+    })
+}
+
+fn caption(s: &Snapshot) -> String {
+    match (s.title.as_str(), s.mode) {
+        ("Untitled", 1) => "New task".into(),
+        ("Untitled", _) => "New chat".into(),
+        _ => s.title.clone(),
+    }
+}
+
+fn active_dialog(u: Ui, modal: &'static str) {
+    u.session_target
+        .set(Some(u.state.with_untracked(|s| Target {
+            row: Session {
+                project: s.root.clone(),
+                thread: s.thread,
+                title: s.title.clone(),
+                pinned: s.pinned,
+                state: String::new(),
+                unread: s.unread,
+                section: s.section.clone(),
+            },
+            archived: s.archived,
+            x: 0,
+            y: 0,
+        })));
+    u.modal.set(modal);
+    if modal == "rename-row" || modal == "section" {
+        request_animation_frame(move || {
+            if let Some(input) = document()
+                .get_element_by_id(modal)
+                .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+            {
+                let _ = input.focus();
+                input.select();
+            }
+        })
+    }
+}
+
+fn prompt(m: &Message) -> String {
+    split_prompt(m.prompt.strip_suffix(navigator::PLAN).unwrap_or(&m.prompt)).0
+}
+fn transcript(s: &Snapshot) -> String {
+    let mut body = format!("# {}\n", caption(s));
+    for m in &s.messages {
+        body.push_str(&format!(
+            "\n## You\n\n{}\n\n## Mata\n\n{}\n",
+            prompt(m),
+            m.answer
+        ));
+    }
+    body
+}
+pub fn heading(u: Ui) -> impl IntoView {
+    let completed = move || {
+        u.state.with(|s| {
+            s.messages
+                .iter()
+                .rev()
+                .find(|m| m.state == "Complete")
+                .and_then(|m| m.id.parse::<i64>().ok())
+        })
+    };
+    let answer = move || {
+        u.state.with(|s| {
+            s.messages
+                .iter()
+                .rev()
+                .find(|m| m.state == "Complete" && !m.answer.is_empty())
+                .map(|m| m.answer.clone())
+        })
+    };
+    let empty = move || u.state.with(|s| s.messages.is_empty());
+    let pin = move || {
+        send(
+            u.state
+                .with_untracked(|s| Cmd::Mark(s.thread, !s.pinned, s.archived)),
+        )
+    };
+    let archive = move || {
+        send(
+            u.state
+                .with_untracked(|s| Cmd::Mark(s.thread, s.pinned, !s.archived)),
+        )
+    };
+    view! {
+    <div class="menu-group conversation">
+        <button class="menu-trigger title" title="Session options" aria-haspopup="menu" aria-expanded="false">
+            <span>{move||u.state.with(caption)}</span>{icon!("chevron-down")}
+        </button>
+        <div class="menu-panel" role="menu" aria-label="Conversation">
+            <button role="menuitem" tabindex="-1" data-key="p" class="pin" on:click=move |_|pin()>{icon!("pin")}{move||if u.state.with(|s|s.pinned){"Unpin"}else{"Pin"}}<kbd>"P"</kbd></button>
+            <button role="menuitem" tabindex="-1" data-key="r" class="rename" on:click=move |_|active_dialog(u,"rename-row")>{icon!("pencil")}"Rename"<kbd>"R"</kbd></button>
+            <button role="menuitem" tabindex="-1" class="share" disabled=empty on:click=move |_|u.modal.set("share")>{icon!("share")}"Share…"</button>
+            <button role="menuitem" tabindex="-1" class="copy-session" on:click=move |_|u.modal.set("copy-session")>{icon!("copy")}"Copy…"</button>
+            <hr/>
+            <button role="menuitem" tabindex="-1" data-key="u" class="unread" on:click=move |_|send(Cmd::Session(u.thread(),Op::Unread(!u.state.with_untracked(|s|s.unread))))>{icon!("mail")}{move||if u.state.with(|s|s.unread){"Mark as read"}else{"Mark as unread"}}<kbd>"U"</kbd></button>
+            <button role="menuitem" tabindex="-1" class="move-task" hidden=move||u.state.with(|s|s.mode!=1) on:click=move |_|if allowed(u){u.modal.set("move-task")}>{icon!("folder-input")}"Move to project…"</button>
+            <button role="menuitem" tabindex="-1" class="move-section" on:click=move |_|active_dialog(u,"section")>{icon!("list-tree")}"Move to section…"</button>
+            <hr/>
+            <button role="menuitem" tabindex="-1" class="fork" disabled=move||completed().is_none()||u.state.with(|s|s.busy||s.checking) title="Fork through the last completed answer" on:click=move |_|if let Some(id)=completed(){send(Cmd::Fork(u.thread(),id))}>{icon!("git-branch")}"Fork"</button>
+            <button role="menuitem" tabindex="-1" class="handoff" title="Open the last completed answer as a new draft" disabled=move||u.state.with(|s|!s.messages.iter().any(|m|m.state=="Complete"&&!m.answer.is_empty())) on:click=move |_|if let Some(text)=answer(){send(Cmd::Handoff(u.thread(),text))}>{icon!("external-link")}{move||if u.state.with(|s|s.mode==1){"Open in Chat"}else{"Open in Code"}}</button>
+            <button role="menuitem" tabindex="-1" hidden=move||u.state.with(|s|s.origin.is_none()) on:click=move |_|send(Cmd::Back)>{icon!("arrow-left")}"Back to source"</button>
+            <hr/>
+            <button role="menuitem" tabindex="-1" data-key="a" class="archive" on:click=move |_|archive()>{icon!("archive")}{move||if u.state.with(|s|s.archived){"Restore"}else{"Archive"}}<kbd>"A"</kbd></button>
+            <button role="menuitem" tabindex="-1" class="danger" on:click=move |_|active_dialog(u,"delete-row")>{icon!("trash-2")}"Delete…"</button>
+        </div>
+    </div>
+    }
+}
+
+pub fn organize(u: Ui) -> impl IntoView {
+    let close = move || u.modal.set("");
+    let apply = move |op| {
+        send(Cmd::Session(u.thread(), op));
+        close()
+    };
+    let copy_text = move |text| {
+        copy(u, text);
+        close()
+    };
+    u.state.with_untracked(|s|match u.modal.get_untracked(){
+        "share"=>view!{
+            <h2>"Share conversation"</h2>
+            <p>"Save a Markdown file or copy the conversation. Review the messages and responses for private information before sharing. Drafts and attached files are excluded."</p>
+            <footer>
+                <button on:click=move |_|close()>"Cancel"</button>
+                <button on:click=move |_|copy_text(u.state.with_untracked(transcript))>"Copy text"</button>
+                <button class="primary" on:click=move |_|apply(Op::Export(u.state.with_untracked(transcript)))>"Save Markdown…"</button>
+            </footer>
+        }.into_any(),
+        "copy-session"=>view!{
+            <h2>"Copy"</h2>
+            <div class="list-options">
+            <button on:click=move |_|copy_text(u.state.with_untracked(caption))>{icon!("text-select")}"Title"</button>
+            <button disabled=s.messages.is_empty() on:click=move |_|copy_text(u.state.with_untracked(transcript))>{icon!("message-circle")}"Conversation"</button>
+            {s.messages.last().map(|m|{
+                let question=prompt(m);let response=m.answer.clone();
+                view!{
+                    <button on:click=move |_|copy_text(question.clone())>{icon!("message-square")}"Last message"</button>
+                    <button disabled=response.is_empty() on:click=move |_|copy_text(response.clone())>{icon!("copy")}"Last response"</button>
+                }
+            })}
+            </div>
+        }.into_any(),
+        "move-task"=>view!{
+            <h2>"Move to project"</h2>
+            <p>"Move this conversation and its draft to another workspace folder. Files stay in place. Future requests will use the selected project."</p>
+            <div class="list-options">
+            {s.roots.iter().filter(|p|**p!=s.root).map(|p|{
+                let dest=p.clone();view!{<button title=p.clone() on:click=move |_|apply(Op::Move(dest.clone()))>{icon!("folder")}{p.clone()}</button>}
+            }).collect_view()}
+            <button on:click=move |_|workspace(u,Root::AddFolders)>{icon!("plus")}"Add folders to workspace…"</button>
+            </div>
+        }.into_any(),
+        _=>{
+            let sections=s.list.iter().map(|r|r.section.clone()).filter(|name|!name.is_empty()).collect::<std::collections::BTreeSet<_>>();
+            let save=move||apply(Op::Section(field("section")));
+            view!{
+                <h2>"Move to section"</h2>
+                <input class="box" id="section" aria-label="Section name" placeholder="Section name" maxlength="60" value=s.section.clone() on:keydown=move|e|if e.key()=="Enter"&&!e.is_composing(){save()}/>
+                <div class="list-options">
+                {sections.into_iter().map(|name|{let label=name.clone();view!{<button on:click=move |_|apply(Op::Section(name.clone()))>{icon!("list-tree")}{label}</button>}}).collect_view()}
+                </div>
+                <footer>
+                <button hidden=s.section.is_empty() on:click=move |_|apply(Op::Section(String::new()))>"Remove from section"</button>
+                <button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|save()>"Move"</button>
+                </footer>
+            }.into_any()
+        }
+    })
+}
+
+fn grouped(u: Ui, s: &Snapshot, rows: Vec<&Session>) -> impl IntoView + use<> {
+    let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    for row in rows {
+        groups.entry(&row.section).or_default().push(row);
+    }
+    groups.into_iter().map(|(name,rows)|view!{
+        {(!name.is_empty()).then(||view!{<div class="section-name">{name.to_owned()}</div>})}
+        {rows.into_iter().map(|row|item(u,s,row)).collect_view()}
+    }).collect_view()
 }

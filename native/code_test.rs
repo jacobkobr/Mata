@@ -179,6 +179,17 @@ fn persistent_workspace_session_boundaries() -> Result<()> {
     let chat = e.view.thread;
     e.add_folders(vec![left.clone(), right.clone(), left.clone()])?;
     let first = e.view.thread;
+    use mata_shared::SessionAction as Op;
+    e.act(Action::Session(first, Op::Section("Test’s section".into())))?;
+    e.act(Action::Session(first, Op::Unread(true)))?;
+    assert!(e.view.unread);
+    assert!(
+        e.act(Action::Session(
+            first,
+            Op::Move(temp.path().to_string_lossy().into())
+        ))
+        .is_err()
+    );
     e.act(Action::Draft(first, "unsent".into()))?;
     assert_eq!(e.view.roots.len(), 2);
     assert!(
@@ -211,7 +222,15 @@ fn persistent_workspace_session_boundaries() -> Result<()> {
             .iter()
             .any(|r| r.thread == first && r.pinned && r.title == "Background task")
     );
+    assert!(
+        e.view
+            .list
+            .iter()
+            .any(|r| r.thread == first && r.unread && r.section == "Test’s section")
+    );
     e.act(Action::Open(1, first))?;
+    assert!(!e.view.unread);
+    assert_eq!(e.view.section, "Test’s section");
     assert_eq!(e.view.draft, "unsent");
     assert_eq!(e.view.root, left.to_string_lossy());
     e.workspace(Root::Remove(right.to_string_lossy().into()))?;

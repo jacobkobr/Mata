@@ -23,6 +23,7 @@ mod explorer;
 mod generation;
 mod git;
 mod library;
+mod menu;
 mod models;
 mod navigator;
 mod search;
@@ -94,6 +95,7 @@ fn chips(u: Ui, items: Vec<String>, editable: bool) -> impl IntoView + use<> {
 #[derive(Copy, Clone)]
 struct Ui {
     scrolled: RwSignal<bool>,
+    history: RwSignal<menu::History>,
     positions: RwSignal<std::collections::HashMap<i64, (i32, u32, u32)>>,
     appearance: appearance::Appearance,
     space: workspace::Workspace,
@@ -307,6 +309,8 @@ impl Ui {
         }
         let mut position = None;
         if next.restore {
+            self.history
+                .update(|h| h.visit(&next, self.state.with_untracked(|s| s.epoch != next.epoch)));
             self.session_menu.set(false);
             if let Some(scroller) = document().get_element_by_id("scroll")
                 && let Some(draft) = composer()
@@ -468,6 +472,7 @@ fn app() -> impl IntoView {
     let appearance = appearance::Appearance::new();
     let u = Ui {
         scrolled: RwSignal::new(false),
+        history: RwSignal::new(menu::History::default()),
         positions: RwSignal::new(Default::default()),
         appearance,
         space: workspace::Workspace::new(),
@@ -611,12 +616,9 @@ fn app() -> impl IntoView {
                     e.prevent_default();
                     navigator::select(u, ">Search project");
                 }
-                "s" if u.mode() == 1 && u.space.editing.get_untracked() => {
+                "s" if u.mode() == 1 && (u.space.editing.get_untracked() || e.shift_key()) => {
                     e.prevent_default();
-                    let side = document()
-                        .active_element()
-                        .is_some_and(|el| el.closest("#cm-side").ok().flatten().is_some());
-                    u.space.save(u, e.shift_key(), side)
+                    menu::save(u, e.shift_key())
                 }
                 "tab" => {
                     e.prevent_default();
@@ -624,16 +626,7 @@ fn app() -> impl IntoView {
                 }
                 "k" => {
                     e.prevent_default();
-                    u.collapsed.set(false);
-                    request_animation_frame(|| {
-                        if let Some(s) = document()
-                            .get_element_by_id("search")
-                            .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
-                        {
-                            let _ = s.focus();
-                            s.select();
-                        }
-                    })
+                    menu::search_sessions(u)
                 }
                 "n" => {
                     e.prevent_default();
@@ -649,21 +642,19 @@ fn app() -> impl IntoView {
               <div class="app" style=move||appearance.css() class:compact=move||appearance.compact.get() class:still=move||appearance.still.get() class:dark=move||u.dark.get() class:fold=move||u.collapsed.get() class:code=move||code.get() class:empty=move||empty.get() class:gitmode=move||code.get()&&u.git_visible.get()
         class:gitdiff=move||code.get()&&u.git_visible.get()&&u.state.with(|s|s.repo.as_ref().is_some_and(|r|!r.title.is_empty()))
         class:onlyagent=move||u.space.only_agent.get() class:focusfile=move||code.get()&&u.space.full.get() class:withfile=move||code.get()&&!u.git_visible.get()&&u.state.with(|s|s.file.is_some())>
+              {menu::bar(u)}
               {sidebar(u)}
               <div class="divider side-divider" data-divider="sidebar"></div>
               <main>
               <header>
-              <button class="plain" title="Toggle sidebar" on:click=move |_|u.collapsed.update(|v|*v = !*v)>{icon!("panel-left")}</button>
-              {move||u.state.with(|s|s.origin.is_some()).then(||view!{<button class="plain" title="Back to source" on:click=move |_|send(Cmd::Back)>{icon!("arrow-left")}</button>})}
-              <div class="title" hidden=move||code.get()&&u.state.with(|s|s.project.is_some())>{move||u.state.with(|s|if s.title=="Untitled"{if s.mode==1{"New task".into()}else{"New chat".into()}}else{s.title.clone()})}</div>
+              {sessions::heading(u)}
               <div class="projectbar" hidden=move||!code.get()||u.state.with(|s|s.project.is_none())>
               <button title="Project switcher" on:click=move |_|u.modal.set("projects")>{icon!("folder-open")}<strong>{move||u.state.with(|s|s.project.clone())}</strong>{icon!("chevron-down")}</button>
               <span class="branch-name">{move||u.state.with(|s|s.repo.as_ref().map(|r|if r.branch.is_empty(){"Detached HEAD".to_string()}else{r.branch.clone()}))}</span></div>
-              <button class="plain" title="Session options" on:click=move |_|u.modal.set("session")>{icon!("ellipsis")}</button>
               <div class="grow"></div>
               <button class="tag" hidden=move||u.state.with(|s|s.connected) on:click=move |_|u.modal.set("models")>"Check connection"</button>
               <div class="header-tools" hidden=move||!code.get()||u.state.with(|s|s.project.is_none())>
-              <button class="plain return-agent" hidden=move||!u.state.with(|s|s.file.is_some()||s.repo.as_ref().is_some_and(|r|u.git_visible.get()&&!r.title.is_empty())) on:click=move |_|{u.space.full.set(false);u.space.only_agent.update(|v|*v = !*v)}>{move||if u.space.only_agent.get(){"Editor"}else{"Agent"}}</button>
+              <button class="plain return-agent" title=move||if u.space.only_agent.get(){"Show editor"}else{"Focus agent"} hidden=move||!u.state.with(|s|s.file.is_some()||s.repo.as_ref().is_some_and(|r|u.git_visible.get()&&!r.title.is_empty())) on:click=move |_|{u.space.full.set(false);u.space.only_agent.update(|v|*v = !*v)}>{icon!("panel-right")}</button>
               <button class="quick-open plain" title="Quick open (Ctrl+P)" on:click=move |_|navigator::open(u,false)>{icon!("files")}</button>
               <button class="terminal-open plain" title="Terminal" class:chosen=move||u.space.console.get() on:click=move |_|u.space.toggle_terminal(u)>{icon!("square-terminal")}</button>
               <button class="plain commands" title="Commands (Ctrl+Shift+P)" on:click=move |_|navigator::open(u,true)>{icon!("list-checks")}</button>
@@ -722,10 +713,6 @@ fn sidebar(u: Ui) -> impl IntoView {
     let code = move || u.state.with(|s| s.mode == 1);
     view! {
     <aside>
-    <div class="modes">
-    <button class:active=move||!code() on:click=move |_|u.switch(0)>{icon!("message-circle")}"Chat"</button>
-    <button class:active=code on:click=move |_|u.switch(1)>{icon!("square-terminal")}"Code"{move||u.state.with(|s|s.running.is_some()||s.preview.is_some()||s.checking).then(||view!{<i class="on"></i>})}</button>
-    </div>
     <div class="views" hidden=move||!code()||u.state.with(|s|s.project.is_none())>
     <button class="sessions-open" title="Sessions" class:chosen=move||u.right_hidden.get() on:click=move |_|explorer::view_panel(u,"Sessions")>{icon!("message-square")}</button>
     <button class="explorer-open" title="Explorer (Ctrl+Shift+E)" class:chosen=move||!u.right_hidden.get()&&!u.git_visible.get()&&!u.find.get() on:click=move |_|explorer::view_panel(u,"Explorer")>{icon!("files")}</button>
@@ -758,9 +745,23 @@ fn sidebar(u: Ui) -> impl IntoView {
     </aside>
     }
 }
+fn timestamp(seconds: i64) -> impl IntoView {
+    // Store UTC seconds and format in the user's local time zone.
+    let date = web_sys::js_sys::Date::new(&JsValue::from_f64(seconds as f64 * 1000.));
+    let clock = format!("{:02}:{:02}", date.get_hours(), date.get_minutes());
+    let full = format!(
+        "{:04}-{:02}-{:02} {clock}:{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_seconds()
+    );
+    view! {<time title=full.clone() aria-label=full>{clock}</time>}
+}
 fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
     let prompt = m.prompt.clone();
     let (question, items) = split_prompt(prompt.strip_suffix(navigator::PLAN).unwrap_or(&prompt));
+    let copy_prompt = question.clone();
     let id = m.id.parse::<i64>().unwrap_or(0);
     let plan = u.mode() == 1
         && m.state == "Complete"
@@ -784,7 +785,9 @@ fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
           <article>
           {m.clean.then(||view!{<small>"New context"</small>})}
           <div class="prompt">{if let Some((task,source))=question.split_once("\n\nFile: "){view!{<span>{task.to_owned()}</span><details><summary>"File and edit instructions"</summary><pre>{source.to_owned()}</pre></details>}.into_any()}else{question.into_any()}}{chips(u,items,false)}</div>
-          <div class="actions right"><button title="Edit as new draft" on:click=move |_|u.set_draft(prompt.clone())>{icon!("pencil")}</button></div>
+          <div class="actions message-meta">
+          {m.sent_at.map(timestamp)}
+          <button title="Copy message" aria-label="Copy message" on:click=move |_|sessions::copy(u,copy_prompt.clone())>{icon!("copy")}</button></div>
           {compare::answers(u,m)}
        <div hidden=!m.candidates.is_empty()>
        {waiting.then(||view!{<div class="waiting" role="status"><span class="dots"><i></i><i></i><i></i></span>"Waiting for response"</div>})}
@@ -793,13 +796,13 @@ fn turn(u: Ui, m: &Message) -> impl IntoView + use<> {
           {plan.then(||navigator::plan(u,m))}
           {(!plan && !pending && u.mode()==1).then(||navigator::links(u,&m.answer))}
     {(!m.details.is_empty()).then(||view!{<details class="stats"><summary>"Request details"</summary><pre>{m.details.clone()}</pre></details>})}
-          <div class="actions" hidden=pending>
-          {latest.then(||view!{<button class="retry-answer" title="Retry with the selected model" disabled=move||u.state.with(|s|s.busy||s.checking) on:click=move |_|u.retry()>{icon!("rotate-ccw")}"Retry"</button>})}
-          {(m.state=="Complete").then(||view!{<button title="Branch from this answer" class="fork-answer" on:click=move |_|send(Cmd::Fork(u.thread(),id))>{icon!("git-branch")}"Branch"</button>})}
-          <button title="Copy answer" on:click=move |_|{let _=window().navigator().clipboard().write_text(&answer);}>{icon!("copy")}</button>
-          <button title="Transfer answer to a new draft" on:click=move |_|{
+          <div class="actions response-actions" hidden=pending>
+          {latest.then(||view!{<button class="retry-answer" title="Retry with the selected model" disabled=move||u.state.with(|s|s.busy||s.checking) on:click=move |_|u.retry()>{icon!("rotate-ccw")}</button>})}
+          {(m.state=="Complete").then(||view!{<button title="Branch from this answer" class="fork-answer" on:click=move |_|send(Cmd::Fork(u.thread(),id))>{icon!("git-branch")}</button>})}
+          <button title="Copy answer" on:click=move |_|{sessions::copy(u,answer.clone());}>{icon!("copy")}</button>
+          <button title=if u.mode()==0{"Draft in Code"}else{"Draft in Chat"} on:click=move |_|{
           let selection=window().get_selection().ok().flatten().and_then(|s|s.to_string().as_string()).unwrap_or_default();
-          send(Cmd::Handoff(u.thread(),if selection.trim().is_empty(){transfer.clone()}else{selection}))}>{icon!("arrow-right")}{if u.mode()==0{"To Code"}else{"To Chat"}}</button>
+          send(Cmd::Handoff(u.thread(),if selection.trim().is_empty(){transfer.clone()}else{selection}))}>{icon!("arrow-right")}</button>
           </div>
           </div>
           </article>
@@ -941,15 +944,7 @@ fn dialogs(u: Ui) -> impl IntoView {
                 <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{send(Cmd::Edit(u.thread(),u.port.get_untracked(),u.model.get_untracked(),u.message()));close()}>"Request proposal"</button></footer>
                 }.into_any(),
                 "rename-row"|"delete-row"=>sessions::dialog(u).into_any(),
-                "session"=>view!{
-                <h2>"Session details"</h2><label for="title">"Name"</label>
-                <input id="title" class="box" value=u.state.with_untracked(|s|s.title.clone())/>
-                <div class="session-tools">
-                <button class="pin" class:chosen=move||u.state.with(|s|s.pinned) on:click=move |_|{send(u.state.with_untracked(|s|Cmd::Mark(s.thread,!s.pinned,s.archived)));close()}>{move||if u.state.with(|s|s.pinned){"Unpin"}else{"Pin to top"}}</button>
-                <button class="archive" on:click=move |_|{send(u.state.with_untracked(|s|Cmd::Mark(s.thread,s.pinned,!s.archived)));close()}>{move||if u.state.with(|s|s.archived){"Restore"}else{"Archive"}}</button>
-                </div>
-                <footer><button class="danger" on:click=move |_|u.modal.set("delete")>"Delete…"</button><button class="primary" on:click=move |_|{send(Cmd::Rename(u.thread(),field("title")));close()}>"Save"</button></footer>
-                }.into_any(),
+                "section"|"move-task"|"share"|"copy-session"=>sessions::organize(u).into_any(),
                 "review"|"delete"|"undo"|"import"=>{
                 let kind=u.modal.get_untracked();
                 let decide=move|yes|{

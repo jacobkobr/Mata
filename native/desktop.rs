@@ -19,6 +19,7 @@ struct Bridge {
 fn translate(cmd: Command) -> Action {
     use Command::*;
     match cmd {
+        Session(t, op) => Action::Session(t, op),
         Appearance(settings) => Action::Appearance(settings),
         Save(t, edits) => Action::Save(t, edits),
         Side(e, path) => Action::Side(e, path),

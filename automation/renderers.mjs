@@ -1,4 +1,5 @@
 // Renderer adapters only. Files, approvals, sessions and shell processes stay in Rust.
+import {undo,redo,selectAll,undoDepth,redoDepth} from '@codemirror/commands'
 import {basicSetup} from 'codemirror'
 import {EditorView,keymap} from '@codemirror/view'
 import {EditorState,Compartment} from '@codemirror/state'
@@ -93,7 +94,7 @@ window.mataEditorTool=action=>{
    for(const t of tabs.values())t.view?.dispatch({effects:palette.reconfigure(document.querySelector('.dark')?oneDark:[])})
    return
  }
- const tab=visible('cm')
+ const tab=action==='find'||action==='line'?[...tabs.values()].find(t=>t.view?.hasFocus)??visible('cm'):visible('cm')
  if(!tab)return
  if(action==='close'){detach(tab);tabs.delete(tab.name)}
  else if(action==='find')openSearchPanel(tab.view)
@@ -165,6 +166,115 @@ window.mataTermClose=id=>{
 }
 window.mataTermClear=id=>consoles.get(id)?.term.clear()
 window.mataTermWrite=(id,bytes)=>consoles.get(id)?.term.write(new Uint8Array(bytes))
+
+// Menu clicks leave the selection in the originating field. Only read the
+// clipboard on an explicit Paste, and never send clipboard input to a shell.
+function editTarget(){
+ const el=document.activeElement
+ const view=[...tabs.values()].find(t=>t.view?.hasFocus)?.view
+ const field=el.matches('textarea:not(.xterm-helper-textarea),input:is([type=text],[type=search],:not([type]))')&&!el.readOnly
+ return {el,view,field}
+}
+window.mataEdit=async action=>{
+ const {el,view,field}=editTarget()
+ if(action==='paste'){
+   if(!view&&!field)return
+   const text=await navigator.clipboard.readText()
+   if(!text||document.activeElement!==el)return
+   if(view)view.dispatch(view.state.replaceSelection(clean(text)),{scrollIntoView:true,userEvent:'input.paste'})
+   else if(!document.execCommand('insertText',false,text))throw Error('Paste unavailable')
+ }else if(view){
+   if(action==='copy'||action==='cut'){
+     const state=view.state
+     const text=state.selection.ranges.map(r=>state.sliceDoc(r.from,r.to)).join('\n')
+     await navigator.clipboard.writeText(text)
+     if(action==='cut'&&view.state===state&&view.hasFocus)
+       view.dispatch(state.replaceSelection(''),{scrollIntoView:true,userEvent:'delete.cut'})
+   }else ({undo,redo,selectAll})[action](view)
+ }else if((field||action==='copy')&&!document.execCommand(action))throw Error('Command unavailable')
+}
+
+function updateEditItems(panel){
+ const {el,view,field}=editTarget()
+ const selected=view?!view.state.selection.main.empty:field?el.selectionStart!==el.selectionEnd:!window.getSelection()?.isCollapsed
+ const enabled={
+   undo:view?undoDepth(view.state):field&&document.queryCommandEnabled('undo'),
+   redo:view?redoDepth(view.state):field&&document.queryCommandEnabled('redo'),
+   selectAll:field||view,cut:selected&&(view||field),copy:selected,paste:field||view
+ }
+ for(const item of panel.querySelectorAll('[data-edit]'))item.disabled=!enabled[item.dataset.edit]
+}
+
+// DOM focus, hover and arrow navigation stay in the renderer. The application
+// commands and their availability are owned by the Rust views.
+let trigger,origin
+const menuItems=()=>[...trigger.nextElementSibling.querySelectorAll('button:enabled')].filter(b=>b.getClientRects().length)
+function dismissMenu(){
+ if(!trigger)return
+ trigger.setAttribute('aria-expanded','false')
+ trigger=null
+ if(document.activeElement.closest('.menu-group'))origin?.focus({preventScroll:true})
+ origin=null
+}
+function showMenu(button){
+ dismissMenu()
+ origin=document.activeElement
+ trigger=button
+ const panel=button.nextElementSibling
+ if(panel.querySelector('[data-edit]'))updateEditItems(panel)
+ button.setAttribute('aria-expanded','true')
+ panel.scrollTop=0
+}
+document.addEventListener('mousedown',e=>{
+ if(e.target.closest('.menu-group'))e.preventDefault()
+})
+document.addEventListener('pointerdown',e=>{
+ if(trigger&&!e.target.closest('.menu-group'))dismissMenu()
+})
+document.addEventListener('pointerover',e=>{
+ const button=e.target.closest('.menu-trigger')
+ if(trigger&&button&&button!==trigger&&button.closest('.app-menus')&&trigger.closest('.app-menus'))showMenu(button)
+})
+document.addEventListener('click',e=>{
+ const button=e.target.closest('.menu-trigger')
+ if(button&&button!==trigger){
+   showMenu(button)
+   if(e.detail===0)menuItems()[0]?.focus()
+ }else if(button||e.target.closest('.menu-panel button'))dismissMenu()
+},true)
+window.addEventListener('blur',dismissMenu)
+window.addEventListener('keydown',e=>{
+ const focused=document.activeElement
+ const key=e.key
+ if(!trigger){
+   if(key==='F10'&&!e.shiftKey&&document.querySelector('.app-menus')&&!document.querySelector('.overlay:not([hidden]),.context')){
+     showMenu(document.querySelector('.app-menus .menu-trigger'))
+   }else if(focused.matches('.menu-trigger')&&['ArrowDown','ArrowUp'].includes(key)){
+     showMenu(focused)
+   }else return
+ }
+ const shortcut=menuItems().find(b=>b.dataset.key===key.toLowerCase())
+ if(shortcut&&!e.ctrlKey&&!e.altKey&&!e.metaKey)shortcut.click()
+ else if(['ArrowLeft','ArrowRight'].includes(key)&&trigger.closest('.app-menus')){
+   const buttons=[...document.querySelectorAll('.app-menus .menu-trigger')]
+   showMenu(buttons[(buttons.indexOf(trigger)+(key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length])
+   menuItems()[0]?.focus()
+ }else if(['ArrowDown','ArrowUp','Home','End','F10'].includes(key)){
+   const items=menuItems(),i=items.indexOf(focused)
+   const next=key==='End'||(key==='ArrowUp'&&i<0)?items.length-1:
+     key==='ArrowDown'?i+1:key==='ArrowUp'?i-1:0
+   items.at(next%items.length)?.focus()
+ }else if(key==='Escape')dismissMenu()
+ else if(key==='Enter'||key===' '){
+   if(focused.closest('.menu-panel'))focused.click()
+   else menuItems()[0]?.focus()
+ }else{
+   if(!['Control','Shift','Alt','Meta'].includes(key))dismissMenu()
+   return
+ }
+ e.preventDefault()
+ e.stopPropagation()
+},true)
 
 // Persist only panel dimensions. The OS and native layer own the window.
 const limits={sidebar:[185,450,240],dock:[300,760,380],bottom:[130,900,250],split:[15,85,50]}

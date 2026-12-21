@@ -19,6 +19,7 @@ enum Intent {
     Fresh,
 }
 pub enum Action {
+    Session(Thread, mata_shared::SessionAction),
     Appearance(mata_shared::DisplaySettings),
     Save(Thread, Vec<(String, String, String)>),
     Side(u32, Option<String>),
@@ -172,6 +173,9 @@ impl Engine {
             return Err("Finish the running work or pending review first.".into());
         }
         let project = crate::project::Project::open(dir)?;
+        self.install_project(project, t)
+    }
+    fn install_project(&mut self, project: crate::project::Project, t: Thread) -> Result<()> {
         self.db.sql(&format!(
             "INSERT OR IGNORE INTO workspace_roots VALUES({})",
             q(&project.root.to_string_lossy())
@@ -311,6 +315,8 @@ impl Engine {
                 Ok(mata_shared::Session {
                     thread: Thread(id(&r[0])?),
                     project: r[4].clone(),
+                    section: r[5].clone(),
+                    unread: r[6] == "1",
                     title: r[1].clone(),
                     pinned: r[2] == "1",
                     state: r[3].clone(),
@@ -329,18 +335,14 @@ impl Engine {
                 .map(|r|Ok((Thread(id(&r[0])?),r[1].clone(),r[2].parse().unwrap_or_default()))).collect::<Result<_>>()?;
         }
         let rows = self.db.sql(&format!(
-            "SELECT prompt,answer,model,state,id,clean,coalesce(variants,''),coalesce(choice,-1),coalesce(details,''),coalesce(checklist,'') FROM turns LEFT JOIN plans ON plans.turn=turns.id LEFT JOIN provenance ON provenance.turn=turns.id LEFT JOIN comparisons ON comparisons.turn=turns.id WHERE thread={} ORDER BY id",
+            "SELECT prompt,answer,model,state,id,clean,coalesce(variants,''),coalesce(choice,-1),coalesce(details,''),coalesce(checklist,''),coalesce(sent,'') FROM turns LEFT JOIN turn_times ON turn_times.turn=turns.id LEFT JOIN plans ON plans.turn=turns.id LEFT JOIN provenance ON provenance.turn=turns.id LEFT JOIN comparisons ON comparisons.turn=turns.id WHERE thread={} ORDER BY id",
             v.thread.0
         ))?;
-        v.title = self
-            .db
-            .sql(&format!(
-                "SELECT title FROM threads WHERE id={}",
-                v.thread.0
-            ))?
-            .first()
-            .ok_or("Missing session")?[0]
-            .clone();
+        let meta=self.db.sql(&format!("SELECT title,coalesce(section,''),coalesce(unread,0) FROM threads LEFT JOIN organization ON thread=id WHERE id={}",v.thread.0))?;
+        let row = meta.first().ok_or("Missing session")?;
+        v.title = row[0].clone();
+        v.section = row[1].clone();
+        v.unread = row[2] == "1";
         v.messages.clear();
         for row in rows {
             let [
@@ -354,7 +356,8 @@ impl Engine {
                 choice,
                 details,
                 checklist,
-            ]: [String; 10] = row.try_into().map_err(|_| "Unexpected turn record")?;
+                sent_at,
+            ]: [String; 11] = row.try_into().map_err(|_| "Unexpected turn record")?;
             if let Some(a) = &self.active
                 && a.turn.as_ref().is_some_and(|t| t.0.to_string() == id)
             {
@@ -378,6 +381,7 @@ impl Engine {
                 }
             }
             v.messages.push(Message {
+                sent_at: sent_at.parse().ok(),
                 checklist,
                 details,
                 candidates,
@@ -417,6 +421,12 @@ impl Engine {
             .and_then(|r| serde_json::from_str(&r[0]).ok())
             .unwrap_or_default();
         self.view.draft = row[1].clone();
+        if t.0 != 0 {
+            self.db.sql(&format!(
+                "UPDATE organization SET unread=0 WHERE thread={} AND unread=1",
+                t.0
+            ))?;
+        }
         self.view.origin = if row[2].is_empty() {
             None
         } else {
@@ -861,9 +871,72 @@ impl Engine {
         }
         Ok(())
     }
+    fn session_action(&mut self, t: Thread, action: mata_shared::SessionAction) -> Result<()> {
+        use mata_shared::SessionAction::*;
+        let id = t.0;
+        match action {
+            Unread(value) => {
+                self.db.sql(&format!("INSERT INTO organization(thread,unread) VALUES({id},{value}) ON CONFLICT(thread) DO UPDATE SET unread=excluded.unread"))?;
+            }
+            Section(name) => {
+                let name = name.trim();
+                if name.chars().count() > 60 || name.contains(char::is_control) {
+                    return Err("Choose a section name of up to 60 characters.".into());
+                }
+                self.db.sql(&format!("INSERT INTO organization(thread,section) VALUES({id},{}) ON CONFLICT(thread) DO UPDATE SET section=excluded.section",q(name)))?;
+            }
+            Move(path) => {
+                if self.view.mode != 1 || path == self.view.root || !self.view.roots.contains(&path)
+                {
+                    return Err("Choose another open workspace folder.".into());
+                }
+                self.can_remove_session(t)?;
+                if self.git.is_some()
+                    || self.active.is_some()
+                    || self.checks.run.is_some()
+                    || self.checks.pending.is_some()
+                {
+                    return Err("Finish the current work before moving this task.".into());
+                }
+                if load_task(&self.db, t)?.undo.is_some() {
+                    return Err("Fork this task first to preserve its undo history in the original project.".into());
+                }
+                let project = crate::project::Project::open(path.clone().into())?;
+                if project.root.to_string_lossy() != path {
+                    return Err("The folder has moved. Reopen it before moving the task.".into());
+                }
+                self.db.sql(&format!(
+                    "UPDATE threads SET project={} WHERE id={id}",
+                    q(&path)
+                ))?;
+                return self.install_project(project, t);
+            }
+            Export(body) => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_title("Save conversation")
+                    .add_filter("Markdown", &["md"])
+                    .set_file_name("conversation.md")
+                    .save_file()
+                {
+                    if !file
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                    {
+                        return Err("Choose a Markdown (.md) file.".into());
+                    }
+                    std::fs::write(file, body)
+                        .map_err(|e| format!("Could not save conversation. {e}"))?;
+                    self.view.status = "Conversation saved.".into();
+                }
+                return Ok(());
+            }
+        }
+        self.refresh()
+    }
     fn act(&mut self, action: Action) -> Result<bool> {
         let current = self.view.thread;
         match action {
+            Action::Session(t, op) if t == current => self.session_action(t, op)?,
             Action::Handoff(t, selection) if t == current => {
                 if selection.trim().is_empty() || selection.len() > 16384 {
                     return Err("Select up to 16 KiB in the transcript".into());
@@ -1611,7 +1684,7 @@ impl Engine {
             format!("UPDATE settings SET port={port},model={};", q(&model))
         };
         let sql = format!(
-            "BEGIN;{set}UPDATE threads SET {clear}title=CASE WHEN title='Untitled' THEN {} ELSE title END WHERE id={t};INSERT INTO turns(thread,prompt,model,state,clean) VALUES({t},{},{},'Running',{clean});SELECT last_insert_rowid();COMMIT",
+            "BEGIN;{set}UPDATE threads SET {clear}title=CASE WHEN title='Untitled' THEN {} ELSE title END WHERE id={t};INSERT INTO turns(thread,prompt,model,state,clean) VALUES({t},{},{},'Running',{clean});SELECT last_insert_rowid();INSERT INTO turn_times VALUES(last_insert_rowid(),strftime('%s','now'));COMMIT",
             q(&title),
             q(&text),
             q(&model)

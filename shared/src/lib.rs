@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub struct Thread(pub i64);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    pub section: String,
+    pub unread: bool,
     pub project: String,
     pub thread: Thread,
     pub title: String,
@@ -12,6 +14,7 @@ pub struct Session {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
+    pub sent_at: Option<i64>,
     pub checklist: String,
     pub details: String,
     pub candidates: Vec<Candidate>,
@@ -24,7 +27,15 @@ pub struct Message {
     pub clean: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SessionAction {
+    Unread(bool),
+    Section(String),
+    Move(String),
+    Export(String),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
+    Session(Thread, SessionAction),
     Appearance(DisplaySettings),
     Save(Thread, Vec<(String, String, String)>),
     Side(u32, Option<String>),
@@ -106,6 +117,8 @@ pub struct View {
     pub preview: Option<String>,
     pub undo: bool,
     pub accepted: Option<String>,
+    pub section: String,
+    pub unread: bool,
     pub origin: Option<Thread>,
     pub mode: i32,
     pub thread: Thread,

@@ -12,12 +12,17 @@
     "windows": [
       {
         "title": "Mata",
+        "decorations": false,
+        "shadow": true,
         "dragDropEnabled": false,
         "width": 1220,
         "height": 810,
         "minWidth": 650,
         "minHeight": 500,
-        "backgroundColor": "#fafaf8"
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["acrylic"]
+        }
       }
     ],
     "security": {
@@ -29,7 +34,12 @@
             "main"
           ],
           "permissions": [
-            "core:default"
+            "core:default",
+            "core:window:allow-start-dragging",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-internal-toggle-maximize",
+            "core:window:allow-minimize",
+            "core:window:allow-close"
           ]
         }
       ]

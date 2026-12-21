@@ -82,6 +82,8 @@ impl Db {
         if v[0][0] != "5" {
             db.sql("BEGIN;ALTER TABLE threads ADD COLUMN project TEXT NOT NULL DEFAULT '';PRAGMA user_version=5;COMMIT")?;
         }
+        db.sql("CREATE TABLE IF NOT EXISTS turn_times(turn INTEGER PRIMARY KEY REFERENCES turns ON DELETE CASCADE, sent INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS organization(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE, section TEXT NOT NULL DEFAULT '', unread INTEGER NOT NULL DEFAULT 0)")?;
         db.sql("CREATE TABLE IF NOT EXISTS workspace_roots(path TEXT PRIMARY KEY COLLATE NOCASE)")?;
         db.sql("CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
@@ -140,6 +142,7 @@ impl Db {
             let map=format!("WITH old AS (SELECT id,row_number() OVER (ORDER BY id) AS n FROM turns WHERE thread={t} AND id<={through}),
               new AS (SELECT id,row_number() OVER (ORDER BY id) AS n FROM turns WHERE thread={next})");
             self.sql(&format!("{map} INSERT INTO provenance SELECT new.id,details FROM old JOIN new USING(n) JOIN provenance ON turn=old.id;
+              {map} INSERT INTO turn_times SELECT new.id,sent FROM old JOIN new USING(n) JOIN turn_times ON turn=old.id;
               {map} INSERT INTO plans SELECT new.id,checklist FROM old JOIN new USING(n) JOIN plans ON turn=old.id; COMMIT"))?;
             Ok(mata_shared::Thread(next))
         };
@@ -174,8 +177,8 @@ impl Db {
         };
         self.sql(&format!(
             "SELECT id,title,coalesce(pinned,0),
-                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),''),project
-             FROM threads LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND {scope}
+                coalesce((SELECT state FROM turns WHERE thread=threads.id ORDER BY id DESC LIMIT 1),''),project,coalesce(section,''),coalesce(unread,0)
+             FROM threads LEFT JOIN organization ON organization.thread=threads.id LEFT JOIN marks ON marks.thread=threads.id WHERE mode={mode} AND {scope}
              AND coalesce(archived,0)={archived}{filter}
              ORDER BY project={} DESC,coalesce(pinned,0) DESC,coalesce(seen,0) DESC,id DESC LIMIT 500",q(project)
         ))
@@ -202,10 +205,16 @@ mod tests {
         assert_eq!(db.history(0, "beryl")?.len(), 1);
         assert!(db.history(1, "beryl")?.is_empty());
         assert_eq!(db.sql("SELECT state FROM turns")?[0][0], "Interrupted");
-        db.sql("INSERT INTO turns(thread,prompt,answer,model,state,clean) VALUES(1,'first','chosen','Qwen','Complete',1),(1,'later','excluded','Qwen','Complete',0);INSERT INTO plans VALUES(2,'- [ ] test');INSERT INTO provenance VALUES(2,'seed 1');INSERT INTO tasks VALUES(1,'{}')")?;
+        db.sql("INSERT INTO turns(thread,prompt,answer,model,state,clean) VALUES(1,'first','chosen','Qwen','Complete',1),(1,'later','excluded','Qwen','Complete',0);INSERT INTO turn_times VALUES(2,1711234567);INSERT INTO plans VALUES(2,'- [ ] test');INSERT INTO provenance VALUES(2,'seed 1');INSERT INTO tasks VALUES(1,'{}')")?;
         let origin = mata_shared::Thread(1);
         assert!(db.fork(origin, 1).is_err());
         let branch = db.fork(origin, 2)?.0;
+        assert_eq!(
+            db.sql(&format!(
+                "SELECT sent FROM turns JOIN turn_times ON turn=id WHERE thread={branch}"
+            ))?,
+            [["1711234567"]]
+        );
         assert_eq!(
             db.sql(&format!("SELECT count(*) FROM turns WHERE thread={branch}"))?[0][0],
             "2"
