@@ -16,6 +16,8 @@ jobs:
       - run: cargo install trunk --locked --version 0.22.2
       - run: cargo install wasm-bindgen-cli --locked --version 0.2.130
       - run: npm ci --prefix automation --ignore-scripts
+      # The renderer bundles offline notices from both frozen Cargo graphs.
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc --target wasm32-unknown-unknown
       - run: trunk build --release --locked
         working-directory: web
       - run: cargo clippy -p mata-ui --locked --target wasm32-unknown-unknown -- -D warnings

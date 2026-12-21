@@ -61,3 +61,15 @@ CHANGELOG.md
 /tools-local/
 
 /web/vendor/
+
+# Local notes, test captures and profiles
+*.md
+!/README.md
+/docs/
+/screenshots/
+*.png
+/public/media/
+*.sqlite3
+*.sqlite3-*
+*.gguf
+*.bundle
