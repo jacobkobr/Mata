@@ -1,53 +1,80 @@
 # Mata
 
-Mata is a desktop AI workspace built in Rust for local chat and software development.
+Mata is a Windows desktop app for chatting with local models and working on code. It’s built in Rust and uses [llama.cpp](https://github.com/ggml-org/llama.cpp) for inference.
 
-Chat and Code share a [llama.cpp](https://github.com/ggml-org/llama.cpp) backend. Connect to a running server or load a GGUF model and let Mata start the server locally.
+**Chat** lets you search conversations, branch from a reply, attach text files and compare responses from different models.
 
-## Features
+**Code** brings the editor, terminal, Git and coding agent into one workspace. A task can span multiple repositories. You can review changes across all of them in one diff and run tests before applying individual hunks.
 
-- Search your chats, branch off an answer, drop in a text file or compare replies from two models.
-- Import a GGUF or browse Hugging Face and download one from the app. You can adjust the context size, GPU layers and generation settings.
-- Search across project folders, edit files side by side and run PowerShell terminals in tabs or splits.
-- Use **File → Task folders** to include multiple projects in one coding task. Save the selection as the default for new tasks in the primary project.
-- Ask questions about the code, plan a change or request an edit. Review the diff across folders, select individual changes and test them on a temporary copy before applying them.
-- Review staged and unstaged changes in the Source Control sidebar. Stage individual hunks, commit, switch branches, fetch, pull and push.
+## Getting started
 
-## Running Mata
+Mata is in active development on Windows x64. [Build from source](#building-from-source), then choose how to run your model.
 
-Mata is in active development and has been tested on Windows x64. After [building from source](#building), run the following command from the repository root in PowerShell.
+### Load a local model
+
+Install llama.cpp with WinGet and launch Mata from the repository root.
 
 ```powershell
+winget install ggml.llamacpp
 .\target\release\mata.exe
 ```
 
-To run a model locally, install llama.cpp with WinGet (`winget install ggml.llamacpp`), then open **Manage models** and load a GGUF you've imported or downloaded. If you're running your own server, the default is `http://127.0.0.1:8081/v1` with the model alias `mata-local`.
+Open **File → Manage models**. Choose **Import GGUF** for a file on disk or **Browse catalog** to download a model from Hugging Face. Set the context size and GPU layers, then select **Load**. Set GPU layers to `0` for CPU inference.
 
-Ctrl+Tab switches between Chat and Code. Ctrl+Shift+P opens the command palette. To open a project directly, run `.\target\release\mata.exe --project "C:\path\to\your\project"`.
+### Connect to a running server
 
-Mata keeps chats and drafts in an unencrypted SQLite database under `%LOCALAPPDATA%\MataRust`. To import conversations, select `chats.json` with `messages.json` in the same directory.
+If llama.cpp is already running, launch `.\target\release\mata.exe` directly. Mata defaults to `http://127.0.0.1:8081/v1` and the model alias `mata-local`. Open **File → Manage models → Server settings** to change the port, test the connection and select a model.
 
-## Trying out Code
+## Working with code
 
-If you don't want to try the agent on your own repo yet, this opens Mata with a fresh profile and a small Rust project under `target`. It's a local Git repo with no remote.
+Open a project with **File → Open folder** or pass its path at launch.
 
 ```powershell
-node automation/desktop.mjs --demo
+.\target\release\mata.exe --project "C:\path\to\project"
 ```
 
-1. Hit Ctrl+Shift+P and pick **Run tests**. Review the command and choose **Run once**. The test fails because `double(3)` returns 5.
-2. Open `src/lib.rs`, choose **Agent** and ask it to fix `doubles_three` by replacing `n + 2` with `n * 2`, leaving the test alone.
-3. Review the diff, apply the change and run the test again. It should pass. There are two unrelated files in Source Control so you can check that the agent left them alone.
+Choose a mode beside the prompt.
 
-Only open projects you trust. Tests, Git hooks and terminal commands run with your Windows account permissions, even when you're testing a copy.
+| Mode | Behavior |
+| --- | --- |
+| Ask | Answers questions using relevant files from the selected folders. |
+| Plan | Produces a checklist without changing files. |
+| Agent | Proposes edits for review. You choose which files and hunks to apply. |
 
-## Building
+For related repositories, such as an API and its client, open **File → Task folders**. Add the second folder to the workspace and select it for the task. You can reuse that selection for new tasks in the primary project.
 
-You'll need Git, Node.js 24, Rust with the MSVC toolchain, the Visual Studio C++ build tools, Windows SDK and WebView2. The first build downloads the dependencies.
+Open the command palette with `Ctrl+Shift+P` and choose **Run tests**. With a proposal pending, Mata runs the approved command against a temporary copy of indexed text files and selected edits. Otherwise, it runs in the working tree.
+
+> Only run commands in projects you trust. Tests, Git hooks and terminal commands run with your Windows account permissions, including when testing a temporary copy.
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Switch between Chat and Code | `Ctrl+Tab` |
+| Search conversations | `Ctrl+K` |
+| Open the command palette | `Ctrl+Shift+P` |
+| Open a file | `Ctrl+P` |
+| Search project files | `Ctrl+Shift+F` |
+| Show source control | `Ctrl+Shift+G` |
+| Toggle the terminal | <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> |
+
+## Local data
+
+Mata stores conversations and drafts in an unencrypted SQLite database at `%LOCALAPPDATA%\MataRust\history.sqlite3`. Set `MATA_PROFILE` to a different directory before launching Mata to use a separate profile.
+
+To import conversations, choose **Import chats** in **Server settings** and select `chats.json`. The corresponding `messages.json` must be in the same directory.
+
+## Building from source
+
+The desktop application uses Rust and Tauri 2. Trunk compiles the Leptos interface to WebAssembly. The desktop build embeds the generated UI, including CodeMirror and xterm.js.
+
+Install Git, Node.js 24, Rust with the MSVC toolchain, Visual Studio C++ Build Tools, the Windows SDK and WebView2. Run the following commands in PowerShell.
 
 ```powershell
 git clone https://github.com/jacobkobr/Mata.git
 Set-Location Mata
+
 rustup target add wasm32-unknown-unknown
 cargo install trunk --locked --version 0.22.2
 cargo install wasm-bindgen-cli --locked --version 0.2.130
@@ -55,7 +82,7 @@ npm.cmd ci --prefix automation --ignore-scripts
 cargo fetch --locked --target x86_64-pc-windows-msvc --target wasm32-unknown-unknown
 ```
 
-Build the UI first since the desktop app bundles it into the executable.
+Build the interface first, then the executable.
 
 ```powershell
 Push-Location web
@@ -64,12 +91,17 @@ Pop-Location
 cargo build --release --locked
 ```
 
-For a quicker development build, leave off `--release` in the Trunk command and use `cargo build --locked --profile workbench`. That puts the app in `target\workbench`.
+For faster local builds, use `trunk build --locked` in `web` and `cargo build --locked --profile workbench` at the repository root. The development executable is `target\workbench\mata.exe`.
 
-## Stack
+### Development checks
 
-The Rust backend uses Tauri 2 and SQLite. The interface is built with Leptos and compiled to WebAssembly. CodeMirror powers the editor and xterm.js renders the terminal.
+```powershell
+cargo fmt --all --check
+cargo clippy --locked -p mata-ui --target wasm32-unknown-unknown -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --profile workbench
+```
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party notices are under **Settings → About → Open-source licenses**.
+[MIT](LICENSE). Third-party notices are available under **Help → Open-source licenses**.
