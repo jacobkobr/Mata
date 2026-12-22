@@ -423,6 +423,16 @@ summary{cursor:pointer}
 .code .tasktools{display:flex;margin:0 0 7px;gap:7px}
 .tasktools:empty{display:none}
 .tasktools .reviewbtn{width:auto;margin:0}
+.tools .task-scope{gap:4px}
+.tools .task-scope.linked{background:var(--soft);color:var(--ink)}
+.scope-list{max-height:34vh;overflow:auto}
+[role=dialog] .scope-folder,[role=dialog] .scope-default{display:flex;align-items:center;gap:10px;border-radius:8px;margin:0;padding:9px 8px;cursor:pointer;overflow-wrap:anywhere}
+.scope-folder span{flex:1;min-width:0}
+.scope-folder small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px;font-weight:400}
+.scope-folder:hover,.scope-default:hover{background:var(--hover)}
+.scope-add{padding:8px 10px;margin:6px 0 10px;font-size:13px}
+.scope-folder input,.scope-default input{margin:0;flex:none;width:15px;height:15px;accent-color:var(--highlight,var(--accent))}
+.scope-folder input:focus-visible,.scope-default input:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 .tools .intent{display:block;background:transparent;color:var(--ink);border:none;font:550 13px Geist;cursor:pointer;border-radius:8px;height:32px;padding:3px}
 select option{background:var(--card);color:var(--ink)}
 select.box{color:var(--ink);background:var(--paper)}

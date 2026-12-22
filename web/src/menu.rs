@@ -179,6 +179,7 @@ pub fn bar(u: Ui) -> impl IntoView {
                     {item("Add folders to workspace…","",move||sessions::workspace(u,mata_shared::WorkspaceAction::AddFolders))}
                     <div hidden=move||!project()>
                         {item("Open file…","Ctrl+P",move||navigator::open(u,false))}
+                        {item("Task folders…","",move||u.modal.set("task-folders"))}
                         {item("Projects…","",move||u.modal.set("projects"))}
                         <hr/>
                         <button role="menuitem" tabindex="-1" disabled=move||!editing()||cannot_save()

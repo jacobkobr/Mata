@@ -2,7 +2,7 @@ use leptos::{ev, prelude::*};
 use mata_shared::{Command as Cmd, Message, Thread, View as Snapshot};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{HtmlInputElement, HtmlTextAreaElement};
+use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 
 #[wasm_bindgen]
 extern "C" {
@@ -897,6 +897,12 @@ fn composer_view(u: Ui) -> impl IntoView {
                 if let Some(s)=storage(){let _=s.set_item(&format!("mode-{}",u.thread().0),&event_target_value(&e));}
                 u.intent.set(match event_target_value(&e).as_str(){"Edit"=>"Edit","Plan"=>"Plan",_=>"Ask"});focus()
               }><option value="Ask">"Ask"</option><option value="Plan">"Plan"</option><option value="Edit">"Agent"</option></select>
+              <button class="task-scope" hidden=move||!code()||u.state.with(|s|s.project.is_none())
+                title=move||u.state.with(|s|format!("Task folders · {}",sessions::scope_label(s)))
+                aria-label="Task folders" aria-haspopup="dialog" disabled=busy
+                class:linked=move||u.state.with(|s|!s.task_folders.is_empty())
+                on:click=move |_|u.modal.set("task-folders")>{icon!("folder-open")}
+                {move||u.state.with(|s|(!s.task_folders.is_empty()).then(||(s.task_folders.len()+1).to_string()))}</button>
               <button title="Attach text file" on:click=move |_|send(Cmd::Attach)>{icon!("plus")}</button>
               <button class="model" title="Model and connection" on:click=move |_|u.modal.set("models")>{icon!("braces")}<span>{move||u.label(&u.model.get())}</span>{icon!("chevron-down")}</button>
               <div class="grow"></div>
@@ -925,6 +931,7 @@ fn dialogs(u: Ui) -> impl IntoView {
                 "navigate"=>navigator::palette(u).into_any(),
                 "plan"=>navigator::edit_plan(u).into_any(),
                 "generation"=>generation::panel(u).into_any(),
+          "task-folders"=>sessions::task_folders(u).into_any(),
           "projects"=>explorer::projects(u).into_any(),
           "trash"|"folder-context"=>explorer::confirm(u).into_any(),
           "kill"=>workspace::kill(u).into_any(),
@@ -933,9 +940,10 @@ fn dialogs(u: Ui) -> impl IntoView {
        "models"=>models::panel(u).into_any(),
                 "checks"=>view!{
                 <h2>"Run project tests"</h2><p>{if u.state.with_untracked(|s|s.changes.is_empty()){"Test the working tree."}else{"Test an isolated copy with the selected changes. On failure Mata can send up to 2,700 bytes of diagnostics to your local model for revision. New runs require approval."}}</p>
+                {sessions::check_target(u)}
                 <label for="filter">"Test name or module (optional)"</label>
                 <input class="box" id="filter" placeholder="All tests"/>
-                <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{let filter=field("filter");close();send(Cmd::RequestCheck(filter))}>"Review command"</button></footer>
+                <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{let filter=field("filter");let folder=document().get_element_by_id("check-folder").and_then(|el|el.dyn_into::<HtmlSelectElement>().ok()).map_or(0,|e|e.selected_index().max(0) as usize);close();send(Cmd::RequestCheck(filter,folder))}>"Review command"</button></footer>
                 }.into_any(),
                 "approve"=>{
                 let (id,desc)=u.state.with_untracked(|s|s.approval.clone().unwrap_or_default());
@@ -945,7 +953,7 @@ fn dialogs(u: Ui) -> impl IntoView {
                 },
                 "propose"=>view!{
                 <h2>"Propose an edit"</h2>
-                <p>{move||format!("Send this task with relevant files from {} to {} at 127.0.0.1:{}?",u.state.with(|s|s.project.clone().unwrap_or_default()),u.model.get(),u.port.get())}</p>
+                <p>{move||format!("Send this task with relevant files from {} to {} at 127.0.0.1:{}?",u.state.with(sessions::scope_label),u.model.get(),u.port.get())}</p>
                 <small>{move||if u.state.with(|s|s.service_agent){"The local coding service can search and edit an isolated copy of indexed text files. It cannot run project commands. Review changes before applying them."}else{"Mata can read more project files as needed. Review changes before applying them."}}</small>
                 <footer><button on:click=move |_|close()>"Cancel"</button><button class="primary" on:click=move |_|{send(Cmd::Edit(u.thread(),u.port.get_untracked(),u.model.get_untracked(),u.message()));close()}>"Request proposal"</button></footer>
                 }.into_any(),

@@ -10,6 +10,27 @@ pub struct Project {
     pub folders: Vec<String>,
     pub paths: Vec<String>,
     pub name: String,
+    // Only task-scoped inventories use prefixed names. The editor stays rooted
+    // at its selected project, never at a common ancestor of workspace folders.
+    pub mounts: Mounts,
+}
+pub type Mounts = std::collections::BTreeMap<String, PathBuf>;
+
+pub fn resolve<'a, 'b>(
+    root: &'a Path,
+    mounts: &'a Mounts,
+    path: &'b str,
+) -> Result<(&'a Path, &'b str)> {
+    if mounts.is_empty() {
+        return Ok((root, path));
+    }
+    let (folder, file) = path
+        .split_once('/')
+        .ok_or("Include the workspace folder in the file path")?;
+    let dir = mounts
+        .get(folder)
+        .ok_or_else(|| format!("Unknown task folder {folder}"))?;
+    Ok((dir, file))
 }
 fn permitted(path: &Path) -> bool {
     path.symlink_metadata()
@@ -94,7 +115,74 @@ impl Project {
             name,
             paths,
             folders,
+            mounts: Mounts::new(),
         })
+    }
+    pub fn scoped(&self, extra: &[String], allowed: &[String]) -> Result<Self> {
+        if extra.is_empty() {
+            return Ok(self.clone());
+        }
+        if !extra.iter().all(|path| allowed.contains(path)) {
+            return Err(
+                "A task folder was removed. Update Task folders or add it back to the workspace."
+                    .into(),
+            );
+        }
+        let mut combined = Self {
+            root: self.root.clone(),
+            name: self.name.clone(),
+            paths: Vec::new(),
+            folders: Vec::new(),
+            mounts: Mounts::new(),
+        };
+        let mut seen = Vec::<PathBuf>::new();
+        let mut include = |p: &Project| -> Result<()> {
+            Self::validate(&p.root)?;
+            let canonical = p
+                .root
+                .canonicalize()
+                .map_err(|_| "Cannot verify workspace folder")?;
+            let normalized = PathBuf::from(canonical.to_string_lossy().to_lowercase());
+            if seen
+                .iter()
+                .any(|other| other.starts_with(&normalized) || normalized.starts_with(other))
+            {
+                return Err("Choose separate project folders. Nested or duplicate roots would point to the same files.".into());
+            }
+            seen.push(normalized);
+            let mut alias = p.name.clone();
+            let mut i = 2;
+            while combined
+                .mounts
+                .keys()
+                .any(|a| a.eq_ignore_ascii_case(&alias))
+            {
+                alias = format!("{}-{i}", p.name);
+                i += 1;
+            }
+            crate::review::key(&alias)?;
+            combined.mounts.insert(alias.clone(), p.root.clone());
+            combined
+                .paths
+                .extend(p.paths.iter().map(|path| format!("{alias}/{path}")));
+            Ok(())
+        };
+        include(self)?;
+        for root in extra {
+            include(&Self::open(root.into())?)?;
+        }
+        combined.paths.sort();
+        Ok(combined)
+    }
+    pub fn prefix(&self, root: &Path) -> Result<&str> {
+        if self.mounts.is_empty() && root == self.root {
+            return Ok("");
+        }
+        self.mounts
+            .iter()
+            .find(|(_, dir)| dir.as_path() == root)
+            .map(|(name, _)| name.as_str())
+            .ok_or("Choose a folder included in this task".into())
     }
     pub fn read(&self, path: &str) -> Result<String> {
         if self
@@ -104,13 +192,9 @@ impl Project {
         {
             return Err("Choose a listed file".into());
         }
-        let file = self.root.join(path);
-        if !permitted(&self.root)
-            || !file
-                .ancestors()
-                .take_while(|p| *p != self.root)
-                .all(permitted)
-        {
+        let (root, path) = resolve(&self.root, &self.mounts, path)?;
+        let file = root.join(path);
+        if !permitted(root) || !file.ancestors().take_while(|p| *p != root).all(permitted) {
             return Err("Path changed. Reopen the folder.".into());
         }
         crate::source::read(&file)

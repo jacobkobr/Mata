@@ -1,30 +1,31 @@
 # Mata
 
-Desktop app for chatting with local models and working on code. This is the Rust rebuild of Mata. The original Electron app is still on [master](https://github.com/jacobkobr/Mata/tree/master).
+Mata is a desktop AI workspace built in Rust for local chat and software development.
 
-Chat and Code can use the same model through llama.cpp. If you've already got a server running you can point Mata at it, or you can pick a GGUF and have Mata start the server for you.
+Chat and Code share a [llama.cpp](https://github.com/ggml-org/llama.cpp) backend. Connect to a running server or load a GGUF model and let Mata start the server locally.
 
 ## Features
 
 - Search your chats, branch off an answer, drop in a text file or compare replies from two models.
 - Import a GGUF or browse Hugging Face and download one from the app. You can adjust the context size, GPU layers and generation settings.
-- Open a folder in Code, search across files, edit two files in a split view and run PowerShell terminals in separate tabs or splits.
-- Ask questions about a project, put together a plan or have the agent propose changes. You can pick which parts of the diff to apply and run tests against a copy first.
+- Search across project folders, edit files side by side and run PowerShell terminals in tabs or splits.
+- Use **File → Task folders** to include multiple projects in one coding task. Save the selection as the default for new tasks in the primary project.
+- Ask questions about the code, plan a change or request an edit. Review the diff across folders, select individual changes and test them on a temporary copy before applying them.
 - Review staged and unstaged changes in the Source Control sidebar. Stage individual hunks, commit, switch branches, fetch, pull and push.
 
-## Running it
+## Running Mata
 
-This branch is still a work in progress. So far it's been tested on Windows x64. Once you've [built it](#building), run this from the repo folder in PowerShell.
+Mata is in active development and has been tested on Windows x64. After [building from source](#building), run the following command from the repository root in PowerShell.
 
 ```powershell
 .\target\release\mata.exe
 ```
 
-For a local model you'll need [llama.cpp](https://github.com/ggml-org/llama.cpp). Install it with WinGet (`winget install ggml.llamacpp`), then open **Manage models** and load a GGUF you've imported or downloaded. If you're running your own server, the default is `http://127.0.0.1:8081/v1` with the model alias `mata-local`.
+To run a model locally, install llama.cpp with WinGet (`winget install ggml.llamacpp`), then open **Manage models** and load a GGUF you've imported or downloaded. If you're running your own server, the default is `http://127.0.0.1:8081/v1` with the model alias `mata-local`.
 
 Ctrl+Tab switches between Chat and Code. Ctrl+Shift+P opens the command palette. To open a project directly, run `.\target\release\mata.exe --project "C:\path\to\your\project"`.
 
-Mata keeps chats and drafts in an unencrypted SQLite database under `%LOCALAPPDATA%\MataRust`. The old app's files are separate. You can import old conversations from `chats.json` if you still have `messages.json` beside it.
+Mata keeps chats and drafts in an unencrypted SQLite database under `%LOCALAPPDATA%\MataRust`. To import conversations, select `chats.json` with `messages.json` in the same directory.
 
 ## Trying out Code
 
@@ -45,8 +46,8 @@ Only open projects you trust. Tests, Git hooks and terminal commands run with yo
 You'll need Git, Node.js 24, Rust with the MSVC toolchain, the Visual Studio C++ build tools, Windows SDK and WebView2. The first build downloads the dependencies.
 
 ```powershell
-git clone --branch rewrite/rust https://github.com/jacobkobr/Mata.git Mata-Rust
-Set-Location Mata-Rust
+git clone https://github.com/jacobkobr/Mata.git
+Set-Location Mata
 rustup target add wasm32-unknown-unknown
 cargo install trunk --locked --version 0.22.2
 cargo install wasm-bindgen-cli --locked --version 0.2.130
@@ -67,7 +68,7 @@ For a quicker development build, leave off `--release` in the Trunk command and 
 
 ## Stack
 
-Rust, Tauri 2, Leptos, SQLite, CodeMirror and xterm.js. There's also an experimental OpenCode integration. The default agent works without it.
+The Rust backend uses Tauri 2 and SQLite. The interface is built with Leptos and compiled to WebAssembly. CodeMirror powers the editor and xterm.js renders the terminal.
 
 ## License
 

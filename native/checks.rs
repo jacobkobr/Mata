@@ -117,8 +117,8 @@ impl Approval {
             copy: None,
         })
     }
-    pub fn isolate(mut self, copy: tempfile::TempDir) -> Self {
-        self.dir = copy.path().to_owned();
+    pub fn isolate(mut self, copy: tempfile::TempDir, prefix: &str) -> Self {
+        self.dir = copy.path().join(prefix);
         self.copy = Some(copy);
         self
     }

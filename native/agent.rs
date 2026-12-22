@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Task {
+    #[serde(default)]
+    pub folders: Vec<String>,
     pub changes: Batch,
     pub undo: Option<Batch>,
     pub log: Vec<String>,
@@ -42,6 +44,7 @@ struct FileGoal {
     purpose: String,
 }
 pub struct Agent {
+    pub project: std::sync::Arc<Project>,
     pub service_result: bool,
     plan: Option<Vec<FileGoal>>,
     at: usize,
@@ -135,8 +138,25 @@ impl Agent {
         focus: Option<&str>,
         feedback: String,
     ) -> Result<Self> {
-        let ranked = rank(p, &task.goal, focus);
+        let prefix = p.prefix(&p.root)?;
+        let focus = focus.map(|path| {
+            if prefix.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{prefix}/{path}")
+            }
+        });
+        let mut ranked = rank(p, &task.goal, focus.as_deref());
+        // Give each selected project a chance to contribute before filling
+        // the rest of the context with the highest ranked files.
+        if !p.mounts.is_empty() {
+            let mut represented = std::collections::HashSet::new();
+            ranked.sort_by_cached_key(|path| {
+                !represented.insert(path.split('/').next().unwrap_or("").to_owned())
+            });
+        }
         let mut a = Self {
+            project: std::sync::Arc::new(p.clone()),
             owner,
             service_result: false,
             step: 1,
@@ -193,6 +213,16 @@ impl Agent {
     pub fn context(&self) -> String {
         let mut budget = 12000;
         let mut out = String::new();
+        if !self.project.mounts.is_empty() {
+            let names = self
+                .project
+                .mounts
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("Workspace folders: {names}. Always include the exact folder prefix on every path.\n"));
+        }
         for (name, s) in &self.files {
             let part = truncate(s, budget.min(4800));
             budget -= part.len();
@@ -380,6 +410,7 @@ impl Agent {
                 let mut seen = std::collections::HashSet::new();
                 for item in &plan {
                     crate::review::key(&item.path)?;
+                    crate::project::resolve(&p.root, &p.mounts, &item.path)?;
                     if !seen.insert(item.path.to_lowercase()) || item.purpose.len() > 1000 {
                         return Err("Use unique paths with concise purposes".into());
                     }

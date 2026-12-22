@@ -261,3 +261,98 @@ fn persistent_workspace_session_boundaries() -> Result<()> {
     assert!(e.view.list.iter().any(|r| r.thread == second));
     Ok(())
 }
+
+#[test]
+fn task_scope_keeps_same_named_files_distinct() -> Result<()> {
+    use mata_shared::{SessionAction::TaskFolders, WorkspaceAction as Root};
+    let temp = tempfile::Builder::new()
+        .prefix("multi-test-")
+        .tempdir()
+        .unwrap();
+    let a = temp.path().join("left").join("app");
+    let b = temp.path().join("right").join("app");
+    let third = temp.path().join("excluded");
+    for (dir, text) in [(&a, "client"), (&b, "server"), (&third, "excluded")] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), text).unwrap();
+    }
+    let ap = a.to_string_lossy().to_string();
+    let bp = b.to_string_lossy().to_string();
+    let file = temp.path().join("test.db");
+    let db = file.to_str().unwrap();
+    let mut e = Engine::new(Db::open(db)?)?;
+    e.add_folders(vec![a.clone(), b.clone()])?;
+    let t = e.view.thread;
+    assert!(
+        e.act(Action::Session(
+            t,
+            TaskFolders(vec![third.to_string_lossy().into()], false)
+        ))
+        .is_err()
+    );
+    assert!(
+        e.act(Action::Session(t, TaskFolders(vec![ap.clone()], false)))
+            .is_err()
+    );
+    e.act(Action::Session(t, TaskFolders(vec![bp.clone()], true)))?;
+    e.create(1)?;
+    assert_eq!(e.view.task_folders, std::slice::from_ref(&bp));
+    e.act(Action::Open(1, t))?;
+    let task = load_task(&e.db, t)?;
+    let scope = e
+        .project
+        .as_ref()
+        .unwrap()
+        .scoped(&task.folders, &e.view.roots)?;
+    assert!(scope.read("src/lib.rs").is_err());
+    assert!(scope.read("excluded/src/lib.rs").is_err());
+    let mut agent = Agent::begin(t, task, &scope, None, String::new())?;
+    assert!(agent.context().contains("client") && agent.context().contains("server"));
+    assert!(
+        agent
+            .step(
+                &scope,
+                r#"{"ops":[{"op":"create","path":"app-2/../escape","content":"bad"}]}"#
+            )
+            .is_err()
+    );
+    assert!(
+        agent
+            .step(
+                &scope,
+                r#"{"ops":[{"op":"create","path":"excluded/test.txt","content":"bad"}]}"#
+            )
+            .is_err()
+    );
+    agent.step(&scope,r#"{"ops":[{"op":"write","path":"app/src/lib.rs","content":"client2"},{"op":"write","path":"app-2/src/lib.rs","content":"server2"}]}"#)?;
+    let copy = agent.task.changes.isolate(&scope)?;
+    assert_eq!(
+        fs::read_to_string(copy.path().join("app-2/src/lib.rs")).unwrap(),
+        "server2"
+    );
+    save_task(&e.db, t, &agent.task)?;
+    drop(e);
+    let mut e = Engine::new(Db::open(db)?)?;
+    e.mount_thread(a.clone(), t)?;
+    let decide = Action::Decide(t, true);
+    assert!(
+        e.act(Action::Session(t, TaskFolders(vec![], false)))
+            .is_err()
+    );
+    fs::write(b.join("src/lib.rs"), "manual").unwrap();
+    assert!(e.act(decide).is_err());
+    assert_eq!(fs::read_to_string(a.join("src/lib.rs")).unwrap(), "client");
+    fs::write(b.join("src/lib.rs"), "server").unwrap();
+    e.workspace(Root::Remove(bp.clone()))?;
+    assert!(e.act(Action::Decide(t, true)).is_err());
+    e.add_folders(vec![b.clone()])?;
+    e.act(Action::Decide(t, true))?;
+    assert_eq!(fs::read_to_string(b.join("src/lib.rs")).unwrap(), "server2");
+    assert_eq!(fs::read_to_string(a.join("src/lib.rs")).unwrap(), "client2");
+    e.act(Action::Undo(t))?;
+    assert_eq!(fs::read_to_string(b.join("src/lib.rs")).unwrap(), "server");
+    assert_eq!(fs::read_to_string(a.join("src/lib.rs")).unwrap(), "client");
+    e.create(1)?;
+    assert!(e.view.task_folders.is_empty());
+    Ok(())
+}

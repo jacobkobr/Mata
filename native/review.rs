@@ -1,6 +1,10 @@
 //! A proposal is an overlay on the user's actual bytes, independent of the Git index.
 #![forbid(unsafe_code)]
-use crate::{db::Result, project::Project, source::read};
+use crate::{
+    db::Result,
+    project::{Mounts, Project, resolve},
+    source::read,
+};
 use mata_shared::{DiffFile, DiffPart};
 use serde::{Deserialize, Serialize};
 use similar::{DiffTag, TextDiff};
@@ -14,6 +18,8 @@ use std::{
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Batch {
+    #[serde(default)]
+    pub mounts: Mounts,
     pub files: BTreeMap<String, Version>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,19 +67,11 @@ pub fn key(path: &str) -> Result<()> {
             || p.ends_with([' ', '.'])
             || matches!(
                 stem.trim(),
-                "con"
-                    | "prn"
-                    | "aux"
-                    | "nul"
-                    | "id_rsa"
-                    | "id_ed25519"
-                    | "credentials"
-                    | "secrets"
-                    | "target"
-                    | "node_modules"
-                    | "dist"
-                    | "build"
-                    | "vendor"
+                "con" | "prn" | "aux" | "nul" | "id_rsa" | "id_ed25519" | "credentials" | "secrets"
+            )
+            || matches!(
+                p.to_ascii_lowercase().as_str(),
+                "target" | "node_modules" | "dist" | "build" | "vendor"
             )
             || stem.starts_with("com")
                 && stem.len() == 4
@@ -287,6 +285,10 @@ impl Batch {
             return Err("Expected 1–64 operations per batch".into());
         }
         let mut next = self.clone();
+        if !next.files.is_empty() && next.mounts != p.mounts {
+            return Err("Finish reviewing changes before switching task folders.".into());
+        }
+        next.mounts = p.mounts.clone();
         for op in ops {
             match op {
                 Operation::Create { path, content } => next.put(p, path, Some(content), true)?,
@@ -335,6 +337,7 @@ impl Batch {
         create: bool,
     ) -> Result<()> {
         key(&path)?;
+        let (dir, relative) = resolve(&p.root, &p.mounts, &path)?;
         if self
             .files
             .keys()
@@ -346,7 +349,7 @@ impl Batch {
         let base = if let Some(v) = self.files.get(&path) {
             v.base.clone()
         } else {
-            snapshot(&p.root, &path)?
+            snapshot(dir, relative)?
         };
         let exists = self
             .files
@@ -392,7 +395,21 @@ impl Batch {
         }
         Ok(())
     }
-    pub fn validate(&self, root: &Path) -> Result<()> {
+    pub fn validate(&self, root: &Path, allowed: &[String]) -> Result<()> {
+        if !self.mounts.is_empty() {
+            if !self.mounts.values().any(|dir| dir == root) {
+                return Err("Reopen the original task project.".into());
+            }
+            for dir in self.mounts.values() {
+                if !allowed.iter().any(|p| Path::new(p) == dir) {
+                    return Err(format!(
+                        "Re-add {} to the workspace before applying or undoing this review.",
+                        dir.display()
+                    ));
+                }
+                Project::validate(dir)?;
+            }
+        }
         for (name, v) in &self.files {
             if let Some(text) = v.selected()
                 && v.parts.iter().any(|p| p.enabled)
@@ -400,7 +417,8 @@ impl Batch {
             {
                 syntax(name, &text)?
             }
-            if v.parts.iter().any(|p| p.enabled) && snapshot(root, name)? != v.base {
+            let (dir, relative) = resolve(root, &self.mounts, name)?;
+            if v.parts.iter().any(|p| p.enabled) && snapshot(dir, relative)? != v.base {
                 return Err(format!(
                     "Conflict in {name}. Restore the recorded version or exclude this file before applying."
                 ));
@@ -408,17 +426,22 @@ impl Batch {
         }
         Ok(())
     }
-    pub fn apply(&self, root: &Path) -> Result<Self> {
-        self.validate(root)?;
-        let mut undo = Self::default();
+    pub fn apply(&self, root: &Path, allowed: &[String]) -> Result<Self> {
+        self.validate(root, allowed)?;
+        let mut undo = Self {
+            mounts: self.mounts.clone(),
+            ..Default::default()
+        };
         for (name, v) in &self.files {
             let after = v.selected();
             if after == v.base {
                 continue;
             }
-            if let Err(e) = write_version(root, name, &v.base, &after) {
+            let (dir, relative) = resolve(root, &self.mounts, name)?;
+            if let Err(e) = write_version(dir, relative, &v.base, &after) {
                 for (file, rev) in undo.files.iter().rev() {
-                    if write_version(root, file, &rev.base, &rev.after).is_err() {
+                    let (dir, relative) = resolve(root, &self.mounts, file)?;
+                    if write_version(dir, relative, &rev.base, &rev.after).is_err() {
                         return Err(format!(
                             "{e}. Rollback incomplete. Check {file} before continuing."
                         ));
@@ -432,11 +455,22 @@ impl Batch {
         Ok(undo)
     }
     pub fn isolate(&self, p: &Project) -> Result<tempfile::TempDir> {
-        self.validate(&p.root)?;
+        if !self.files.is_empty() && self.mounts != p.mounts {
+            return Err("Task folders changed. Reopen the proposal.".into());
+        }
+        let allowed = p
+            .mounts
+            .values()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        self.validate(&p.root, &allowed)?;
         let temp = tempfile::Builder::new()
             .prefix("mata-proposal-")
             .tempdir()
             .map_err(|_| "Cannot create a proposal workspace")?;
+        for folder in p.mounts.keys() {
+            fs::create_dir(temp.path().join(folder)).map_err(|_| "Cannot prepare task folder")?;
+        }
         let mut total = 0;
         for name in p
             .paths
@@ -500,6 +534,18 @@ fn write_version(
 mod tests {
     use super::*;
     #[test]
+    fn output_directories_do_not_exclude_rust_build_scripts() {
+        assert!(key("server/build.rs").is_ok());
+        for path in [
+            "server/Build/cache",
+            "target/a.txt",
+            "credentials.json",
+            "project/../lib.rs",
+        ] {
+            assert!(key(path).is_err());
+        }
+    }
+    #[test]
     fn manual_replacement_is_reviewable_and_reversible() -> Result<()> {
         let dir = tempfile::Builder::new()
             .prefix("manual-")
@@ -516,13 +562,13 @@ mod tests {
         assert_eq!(n, 3);
         assert_eq!(fs::read_to_string(&a).unwrap(), original);
         batch.toggle("two.txt", None, false)?;
-        let undo = batch.apply(dir.path())?;
+        let undo = batch.apply(dir.path(), &[])?;
         assert_eq!(
             fs::read_to_string(&a).unwrap(),
             "\u{feff}phrase Word phrase\r\n"
         );
         assert_eq!(fs::read_to_string(&b).unwrap(), "word");
-        undo.apply(dir.path())?;
+        undo.apply(dir.path(), &[])?;
         assert_eq!(fs::read_to_string(a).unwrap(), original);
         Ok(())
     }
@@ -563,17 +609,17 @@ mod tests {
         assert_eq!(read(&copy.path().join("a.txt"))?, expected);
         assert_eq!(read(&file)?, old);
         fs::write(&moved, "outside").unwrap();
-        assert!(batch.apply(root).is_err());
+        assert!(batch.apply(root, &[]).is_err());
         assert_eq!(read(&file)?, old);
         fs::write(&moved, "move me").unwrap();
-        let undo = batch.apply(root)?;
+        let undo = batch.apply(root, &[])?;
         assert_eq!(read(&file)?, expected);
         assert!(!moved.exists());
         assert_eq!(read(&root.join("c.txt"))?, "move me");
         fs::write(&file, "external").unwrap();
-        assert!(undo.apply(root).is_err());
+        assert!(undo.apply(root, &[]).is_err());
         fs::write(&file, expected).unwrap();
-        undo.apply(root)?;
+        undo.apply(root, &[])?;
         assert_eq!(read(&file)?, old);
         assert_eq!(read(&moved)?, "move me");
         assert!(!root.join("d.txt").exists());

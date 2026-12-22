@@ -97,6 +97,12 @@ impl Db {
             LEFT JOIN turn_times ON turn_times.turn=latest.id",
         )?;
         db.sql("CREATE TABLE IF NOT EXISTS workspace_roots(path TEXT PRIMARY KEY COLLATE NOCASE)")?;
+        db.sql(
+            "CREATE TABLE IF NOT EXISTS folder_defaults(
+            home TEXT COLLATE NOCASE REFERENCES workspace_roots(path) ON DELETE CASCADE,
+            member TEXT COLLATE NOCASE REFERENCES workspace_roots(path) ON DELETE CASCADE,
+            PRIMARY KEY(home,member))",
+        )?;
         db.sql("CREATE TABLE IF NOT EXISTS appearance(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)")?;
         db.sql("CREATE TABLE IF NOT EXISTS marks(thread INTEGER PRIMARY KEY REFERENCES threads ON DELETE CASCADE,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,seen INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS turns_thread_id ON turns(thread,id);

@@ -30,6 +30,7 @@ pub struct Message {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SessionAction {
+    TaskFolders(Vec<String>, bool),
     Unread(bool),
     Section(String),
     Move(String),
@@ -71,7 +72,7 @@ pub enum Command {
     Stop,
     Back,
     Handoff(Thread, String),
-    RequestCheck(String),
+    RequestCheck(String, usize),
     AnswerCheck(u64, bool),
     CloseFile,
     Edit(Thread, String, String, String),
@@ -126,6 +127,7 @@ pub struct View {
     pub thread: Thread,
     pub list: Vec<Session>,
     pub roots: Vec<String>,
+    pub task_folders: Vec<String>,
     pub recent: Vec<(Thread, String, usize)>,
     pub archived: bool,
     pub pinned: bool,

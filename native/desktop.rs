@@ -55,7 +55,7 @@ fn translate(cmd: Command) -> Action {
         Back => Action::Back,
         Handoff(t, s) => Action::Handoff(t, s),
         Edit(t, p, m, s) => Action::Edit(t, p, m, s),
-        RequestCheck(f) => Action::RequestCheck(f),
+        RequestCheck(f, folder) => Action::RequestCheck(f, folder),
         AnswerCheck(id, ok) => Action::AnswerCheck(id, ok),
         CloseFile => Action::CloseFile,
         Folder => Action::Folder,

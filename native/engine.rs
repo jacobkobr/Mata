@@ -41,7 +41,7 @@ pub enum Action {
     Mark(Thread, bool, bool),
     Find(u32, Option<mata_shared::SearchSpec>),
     Jump(String, usize),
-    RequestCheck(String),
+    RequestCheck(String, usize),
     AnswerCheck(u64, bool),
     CloseFile,
     Edit(Thread, String, String, String),
@@ -291,6 +291,10 @@ impl Engine {
     ) -> Result<()> {
         let project = self.project.as_ref().ok_or("Open a folder first")?;
         let mut task = load_task(&self.db, t)?;
+        let scope = project.scoped(&task.folders, &self.view.roots)?;
+        if !task.changes.files.is_empty() && task.changes.mounts != scope.mounts {
+            return Err("Review your pending changes before starting this request.".into());
+        }
         self.checks.pending = None;
         task.goal = goal.clone();
         task.port = p.clone();
@@ -301,7 +305,7 @@ impl Engine {
             task.checks += 1;
         }
         let focus = self.view.file.as_ref().map(|f| f.0.as_str());
-        self.agent = Some(Agent::begin(t, task, project, focus, feedback.clone())?);
+        self.agent = Some(Agent::begin(t, task, &scope, focus, feedback.clone())?);
         let request = if feedback.is_empty() {
             goal
         } else {
@@ -326,6 +330,7 @@ impl Engine {
         v.running = (running.0 > 0).then_some(running);
         v.busy = self.active.is_some();
         let task = load_task(&self.db, v.thread)?;
+        v.task_folders = task.folders;
         v.changes = task.changes.display();
         v.preview = (!v.changes.is_empty()).then(|| format!("{} files", v.changes.len()));
         v.undo = task.undo.is_some();
@@ -470,7 +475,28 @@ impl Engine {
         let rows = self.db.sql(&format!(
             "INSERT INTO threads(mode,title,project) VALUES({mode},'Untitled',{scope});SELECT last_insert_rowid()"
         ))?;
-        self.open(mode, Thread(id(&rows[0][0])?))
+        let thread = Thread(id(&rows[0][0])?);
+        if mode == 1 && self.project.is_some() {
+            let folders = self
+                .db
+                .sql(&format!(
+                    "SELECT member FROM folder_defaults WHERE home={scope} ORDER BY rowid"
+                ))?
+                .into_iter()
+                .map(|mut row| row.remove(0))
+                .collect::<Vec<_>>();
+            if !folders.is_empty() {
+                save_task(
+                    &self.db,
+                    thread,
+                    &Task {
+                        folders,
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        self.open(mode, thread)
     }
     fn finish(&mut self, state: &str) -> Result<()> {
         if self.comparison.is_some() {
@@ -483,11 +509,11 @@ impl Engine {
             let mut status = state;
             if let Some(mut agent) = self.agent.take() {
                 if state == "Complete" {
-                    let project = self.project.as_ref().ok_or("Workspace closed")?;
+                    let project = agent.project.clone();
                     let result = if agent.service_result {
                         Ok(Some(a.answer.clone()))
                     } else {
-                        agent.step(project, &a.answer)
+                        agent.step(&project, &a.answer)
                     };
                     match result {
                         Ok(Some(summary)) => {
@@ -513,7 +539,7 @@ impl Engine {
                                 agent.step += 1;
                                 let request = Request::start(
                                     port(&agent.task.port)?,
-                                    Some(agent.request(project)),
+                                    Some(agent.request(&project)),
                                 )?;
                                 self.view.status = format!("Agent round {}", agent.step);
                                 self.agent = Some(agent);
@@ -728,9 +754,7 @@ impl Engine {
                 }
                 Ok(Event::Proposal(changes, summary)) => {
                     let agent = self.agent.as_mut().ok_or("Agent stopped")?;
-                    if let Err(e) =
-                        changes.validate(&self.project.as_ref().ok_or("Project closed")?.root)
-                    {
+                    if let Err(e) = changes.validate(&agent.project.root, &self.view.roots) {
                         return self.finish(&e).map(|_| true);
                     }
                     agent.task.changes = changes;
@@ -853,6 +877,10 @@ impl Engine {
             }
             Select(root) if member(&root) => self.mount(root.into())?,
             Remove(root) if member(&root) => {
+                if self.active.is_some() || self.checks.run.is_some() {
+                    return Err("Finish running work before removing a folder.".into());
+                }
+                self.checks.pending = None;
                 if self.view.root == root {
                     self.act(Action::CloseProject(self.view.epoch))?;
                 } else {
@@ -911,6 +939,48 @@ impl Engine {
         use mata_shared::SessionAction::*;
         let id = t.0;
         match action {
+            TaskFolders(folders, remember) => {
+                let project = self
+                    .project
+                    .as_ref()
+                    .filter(|_| self.view.mode == 1)
+                    .ok_or("Open a project first.")?;
+                if self.active.is_some()
+                    || self.checks.run.is_some()
+                    || self.checks.pending.is_some()
+                {
+                    return Err("Finish the current request before changing task folders.".into());
+                }
+                let mut task = load_task(&self.db, t)?;
+                if !task.changes.files.is_empty() {
+                    return Err("Finish reviewing changes before changing task folders.".into());
+                }
+                project.scoped(&folders, &self.view.roots)?;
+                if task.folders != folders {
+                    task.output = None;
+                }
+                task.folders = folders;
+                self.db.sql("BEGIN")?;
+                (|| -> Result<()> {
+                    if remember {
+                        let home = q(&self.view.root);
+                        self.db
+                            .sql(&format!("DELETE FROM folder_defaults WHERE home={home}"))?;
+                        for member in &task.folders {
+                            self.db.sql(&format!(
+                                "INSERT INTO folder_defaults VALUES({home},{})",
+                                q(member)
+                            ))?;
+                        }
+                    }
+                    save_task(&self.db, t, &task)?;
+                    self.db.sql("COMMIT")?;
+                    Ok(())
+                })()
+                .inspect_err(|_| {
+                    let _ = self.db.sql("ROLLBACK");
+                })?;
+            }
             Unread(value) => {
                 self.db.sql(&format!("INSERT INTO organization(thread,unread) VALUES({id},{value}) ON CONFLICT(thread) DO UPDATE SET unread=excluded.unread"))?;
             }
@@ -934,7 +1004,11 @@ impl Engine {
                 {
                     return Err("Finish the current work before moving this task.".into());
                 }
-                if load_task(&self.db, t)?.undo.is_some() {
+                let task = load_task(&self.db, t)?;
+                if !task.folders.is_empty() {
+                    return Err("Remove additional task folders before moving the task.".into());
+                }
+                if task.undo.is_some() {
                     return Err("Fork this task first to preserve its undo history in the original project.".into());
                 }
                 let project = crate::project::Project::open(path.clone().into())?;
@@ -1047,7 +1121,7 @@ impl Engine {
                 }
             }
             Action::CloseFile => self.view.file = self.view.side.take(),
-            Action::RequestCheck(filter)
+            Action::RequestCheck(filter, folder)
                 if self.git.is_none()
                     && self.view.mode == 1
                     && self.checks.run.is_none()
@@ -1055,11 +1129,26 @@ impl Engine {
             {
                 let project = self.project.as_ref().ok_or("Open a project first")?;
                 let task = load_task(&self.db, current)?;
+                let dir = if folder == 0 {
+                    project.root.as_path()
+                } else {
+                    std::path::Path::new(
+                        task.folders
+                            .get(folder - 1)
+                            .filter(|path| self.view.roots.contains(path))
+                            .ok_or("Choose an open task folder.")?,
+                    )
+                };
+                crate::project::Project::validate(dir)?;
                 self.checks.next += 1;
-                let mut approval =
-                    crate::checks::Approval::new(&project.root, filter, self.checks.next)?;
+                let mut approval = crate::checks::Approval::new(dir, filter, self.checks.next)?;
                 if !task.changes.files.is_empty() {
-                    approval = approval.isolate(task.changes.isolate(project)?)
+                    let scope = if task.changes.mounts.is_empty() && folder == 0 {
+                        project.clone()
+                    } else {
+                        project.scoped(&task.folders, &self.view.roots)?
+                    };
+                    approval = approval.isolate(task.changes.isolate(&scope)?, scope.prefix(dir)?)
                 }
                 self.checks.owner = current;
                 self.checks.pending = Some(approval);
@@ -1472,7 +1561,7 @@ impl Engine {
                 }
                 let root = &self.project.as_ref().ok_or("Reopen workspace")?.root;
                 if apply {
-                    let undo = task.changes.apply(root)?;
+                    let undo = task.changes.apply(root, &self.view.roots)?;
                     if undo.files.is_empty() {
                         return Err("Select changes to apply".into());
                     }
@@ -1498,10 +1587,10 @@ impl Engine {
             }
             Action::Undo(t) if t == current && self.view.mode == 1 => {
                 let mut task = load_task(&self.db, current)?;
-                task.undo
-                    .take()
-                    .ok_or("No change to undo")?
-                    .apply(&self.project.as_ref().ok_or("No project")?.root)?;
+                task.undo.take().ok_or("No change to undo")?.apply(
+                    &self.project.as_ref().ok_or("No project")?.root,
+                    &self.view.roots,
+                )?;
                 task.log.push("Undid accepted files".into());
                 self.view.repo = None;
                 task.output = None;
@@ -1629,14 +1718,15 @@ impl Engine {
             && self.view.mode == 1
         {
             if let Some(agent) = &self.agent {
-                body = agent.request(project);
+                body = agent.request(&agent.project);
             } else if !clean {
                 let mut task = load_task(&self.db, self.view.thread)?;
                 task.goal = text.clone();
+                let scope = project.scoped(&task.folders, &self.view.roots)?;
                 let context = Agent::begin(
                     self.view.thread,
                     task,
-                    project,
+                    &scope,
                     self.view.file.as_ref().map(|f| f.0.as_str()),
                     String::new(),
                 )?;
@@ -1738,9 +1828,7 @@ impl Engine {
             let group = compare::Batch::new(&self.db, turn.0, port, body, models)?;
             return self.start_candidate(group, 0);
         }
-        let request = if let (Some(bin), Some(agent), Some(project)) =
-            (service, self.agent.as_ref(), self.project.as_ref())
-        {
+        let request = if let (Some(bin), Some(agent)) = (service, self.agent.as_ref()) {
             let context = self
                 .view
                 .available
@@ -1750,7 +1838,7 @@ impl Engine {
                 .unwrap_or(8192);
             Ok(crate::opencode::start(
                 bin.into(),
-                project.clone(),
+                (*agent.project).clone(),
                 agent.task.changes.clone(),
                 agent.service_prompt(),
                 crate::opencode::Model {

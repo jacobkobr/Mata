@@ -364,10 +364,10 @@ mod tests {
         collect(&project, &mut batch, before, after)?;
         assert_eq!(batch.display().len(), 2);
         assert_eq!(fs::read_to_string(&p).unwrap(), "before");
-        let undo = batch.apply(&project.root)?;
+        let undo = batch.apply(&project.root, &[])?;
         assert_eq!(fs::read_to_string(&p).unwrap(), "proposal");
         fs::write(&p, "manual").unwrap();
-        assert!(undo.apply(&project.root).is_err());
+        assert!(undo.apply(&project.root, &[]).is_err());
         assert_eq!(fs::read_to_string(&p).unwrap(), "manual");
         Ok(())
     }

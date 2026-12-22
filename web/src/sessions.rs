@@ -74,6 +74,71 @@ fn folder_list(u: Ui, extra: impl IntoView) -> impl IntoView {
         </div>
     }
 }
+pub fn scope_label(s: &Snapshot) -> String {
+    std::iter::once(&s.root)
+        .chain(&s.task_folders)
+        .map(|p| folder_label(p, &s.roots))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+pub fn check_target(u: Ui) -> impl IntoView {
+    u.state.with_untracked(|s| {
+        (!s.task_folders.is_empty()).then(|| {
+            view! {
+                <label for="check-folder">"Run in"</label>
+                <select class="box" id="check-folder">
+                    {std::iter::once(&s.root).chain(&s.task_folders).map(|path|view!{
+                        <option title=path.clone()>{folder_label(path,&s.roots)}</option>
+                    }).collect_view()}
+                </select>
+            }
+        })
+    })
+}
+pub fn task_folders(u: Ui) -> impl IntoView {
+    let (thread, home, chosen, locked) = u.state.with_untracked(|s| {
+        (
+            s.thread,
+            s.root.clone(),
+            s.task_folders.clone(),
+            s.preview.is_some() || s.busy || s.checking,
+        )
+    });
+    let selected = RwSignal::new(chosen);
+    let remember = RwSignal::new(false);
+    let name = label(&home).to_owned();
+    let roots = Memo::new(move |_| u.state.with(|s| s.roots.clone()));
+    view! {
+        <h2>"Task folders"</h2>
+        <p>"Ask, Plan and Agent can read indexed files in the folders you select. Review edits together before applying them."</p>
+        <div class="scope-list">
+        {move||roots.with(|paths|paths.iter().map(|path|{
+            let primary=*path==home;
+            let key=path.clone();
+            let target=path.clone();
+            view!{<label class="scope-folder" title=path.clone()>
+                <input type="checkbox" disabled=primary||locked prop:checked=move||primary||selected.with(|v|v.contains(&key))
+                    on:change=move|e|selected.update(|v|{v.retain(|p|p!=&target);if event_target_checked(&e){v.push(target.clone())}})/>
+                <span><strong>{label(path).to_owned()}</strong><small>{path.clone()}</small></span>
+                {primary.then_some("Primary")}
+            </label>}
+        }).collect_view())}
+        </div>
+        {move||selected.with(|v|v.iter().filter(|path|!roots.with(|list|list.contains(path))).map(|p|view!{
+            <p class="destination">{format!("Missing folder · {p}. Add it again or save to exclude it.")}</p>
+        }).collect_view())}
+        <button class="scope-add" disabled=locked on:click=move |_|send(Cmd::Workspace(u.state.with_untracked(|s|s.epoch),Root::AddFolders))>{icon!("plus")}"Add folders to workspace…"</button>
+        <label class="scope-default"><input type="checkbox" disabled=locked on:change=move|e|remember.set(event_target_checked(&e))/>{format!("Also use this selection for new tasks in {name}")}</label>
+        {locked.then_some("Finish the current request or review to change folders.")}
+        <footer><button on:click=move |_|u.modal.set("")>"Cancel"</button>
+        <button class="primary" disabled=locked on:click=move |_|{
+            let mut folders=selected.get_untracked();
+            folders.retain(|p|roots.with_untracked(|v|v.contains(p)));
+            send(Cmd::Session(thread,mata_shared::SessionAction::TaskFolders(folders,remember.get_untracked())));
+            u.modal.set("")
+        }>"Save selection"</button></footer>
+    }
+}
 pub fn folder_label(path: &str, paths: &[String]) -> String {
     let leaf = label(path);
     if paths
